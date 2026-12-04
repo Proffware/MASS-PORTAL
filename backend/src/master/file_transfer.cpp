@@ -401,13 +401,13 @@ LocalNetworkIdentity detect_local_network_identity() {
             std::string desc_ascii;
             if (cur->Description) {
                 for (const wchar_t* p = cur->Description; *p; ++p) {
-                    desc_ascii.push_back((*p >= 0 && *p < 128) ? static_cast<char>(*p) : ' ');
+                    desc_ascii.push_back((static_cast<unsigned int>(*p) < 128u) ? static_cast<char>(*p) : ' ');
                 }
             }
             if (cur->FriendlyName) {
                 desc_ascii.push_back(' ');
                 for (const wchar_t* p = cur->FriendlyName; *p; ++p) {
-                    desc_ascii.push_back((*p >= 0 && *p < 128) ? static_cast<char>(*p) : ' ');
+                    desc_ascii.push_back((static_cast<unsigned int>(*p) < 128u) ? static_cast<char>(*p) : ' ');
                 }
             }
             if (is_virtual_label(desc_ascii)) continue;

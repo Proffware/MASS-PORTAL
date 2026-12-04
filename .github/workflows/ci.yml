@@ -73,23 +73,45 @@ jobs:
     permissions:
       security-events: write
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [ cpp, java-kotlin ]
     steps:
       - uses: actions/checkout@v4
       - name: Run cppcheck on common crypto & auth modules
+        if: matrix.language == 'cpp'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq cppcheck
           cppcheck --enable=warning,performance,portability --suppress=missingIncludeSystem --inline-suppr --error-exitcode=1 backend/src/common/crypto.cpp backend/src/common/auth.cpp backend/src/common/db.cpp
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+      - name: Set up JDK 21 for Kotlin CodeQL
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@v4
         with:
-          languages: cpp, java-kotlin
+          distribution: 'temurin'
+          java-version: '21'
+      - name: Set up Gradle for Kotlin CodeQL
+        if: matrix.language == 'java-kotlin'
+        uses: gradle/actions/setup-gradle@v4
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: manual
       - name: Build C++ backend for CodeQL
+        if: matrix.language == 'cpp'
         run: |
-          sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+          sudo apt-get update -qq && sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
           cmake -S backend -B backend/build-codeql -DCMAKE_BUILD_TYPE=Release
           cmake --build backend/build-codeql -j"$(nproc)"
+      - name: Build Android Kotlin for CodeQL
+        if: matrix.language == 'java-kotlin'
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon compileDebugKotlin
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
 
   android:
     runs-on: ubuntu-latest

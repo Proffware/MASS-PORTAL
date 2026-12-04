@@ -14,28 +14,30 @@ option(MASS_ENABLE_SANITIZERS "Enable ASan + UBSan instrumentation" OFF)
 option(MASS_WERROR "Treat compiler warnings as errors" OFF)
 option(MASS_BUILD_FUZZERS "Build libFuzzer fuzzing harnesses (Clang)" OFF)
 
-if(MSVC)
-    add_compile_options(/W4 /permissive- /EHsc /utf-8)
-    if(MASS_WERROR)
-        add_compile_options(/WX)
-    endif()
-    if(MASS_ENABLE_SANITIZERS)
-        add_compile_options(/fsanitize=address)
-    endif()
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic)
-    if(MASS_WERROR)
-        add_compile_options(-Werror)
-    endif()
-    if(MASS_ENABLE_SANITIZERS)
-        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -g)
-        add_link_options(-fsanitize=address,undefined)
-    endif()
-endif()
-
 if(WIN32)
     add_compile_definitions(_WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
+
+function(mass_apply_compiler_flags target_name)
+    if(MSVC)
+        target_compile_options(${target_name} PRIVATE /W4 /permissive- /EHsc /utf-8)
+        if(MASS_WERROR)
+            target_compile_options(${target_name} PRIVATE /WX)
+        endif()
+        if(MASS_ENABLE_SANITIZERS)
+            target_compile_options(${target_name} PRIVATE /fsanitize=address)
+        endif()
+    else()
+        target_compile_options(${target_name} PRIVATE -Wall -Wextra -Wpedantic)
+        if(MASS_WERROR)
+            target_compile_options(${target_name} PRIVATE -Werror)
+        endif()
+        if(MASS_ENABLE_SANITIZERS)
+            target_compile_options(${target_name} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
+            target_link_options(${target_name} PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+endfunction()
 
 find_package(OpenSSL 3.0 REQUIRED)
 find_package(Threads REQUIRED)
@@ -70,6 +72,28 @@ if(NOT httplib_FOUND)
     FetchContent_MakeAvailable(httplib)
 endif()
 
+function(mass_mark_target_system target_name)
+    if(NOT TARGET ${target_name})
+        return()
+    endif()
+    get_target_property(_aliased ${target_name} ALIASED_TARGET)
+    if(_aliased)
+        set(_real_target ${_aliased})
+    else()
+        set(_real_target ${target_name})
+    endif()
+    get_target_property(_inc ${_real_target} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_inc)
+        set_target_properties(${_real_target} PROPERTIES
+            INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_inc}")
+    endif()
+endfunction()
+
+# Treat third-party headers as SYSTEM so strict -Werror on MASS targets never fails inside external headers.
+foreach(_ext_target IN ITEMS httplib::httplib httplib nlohmann_json::nlohmann_json)
+    mass_mark_target_system(${_ext_target})
+endforeach()
+
 add_library(mass_core STATIC
     src/common/crypto.cpp
     src/common/machine_id.cpp
@@ -89,6 +113,7 @@ target_link_libraries(mass_core
         nlohmann_json::nlohmann_json
         Threads::Threads
 )
+mass_apply_compiler_flags(mass_core)
 
 if(WIN32)
     target_link_libraries(mass_core PUBLIC advapi32 ws2_32 crypt32)
@@ -108,6 +133,7 @@ target_link_libraries(mass_storage
         mass_core
         ${MASS_SQLITE_TARGET}
 )
+mass_apply_compiler_flags(mass_storage)
 
 add_executable(mass_master
     src/master/main.cpp
@@ -123,6 +149,7 @@ target_link_libraries(mass_master
         mass_storage
         httplib::httplib
 )
+mass_apply_compiler_flags(mass_master)
 
 if(WIN32)
     target_link_libraries(mass_master PRIVATE ws2_32 crypt32 iphlpapi)
@@ -142,6 +169,7 @@ target_link_libraries(mass_node
         mass_core
         httplib::httplib
 )
+mass_apply_compiler_flags(mass_node)
 
 if(WIN32)
     target_link_libraries(mass_node PRIVATE ws2_32 crypt32 iphlpapi user32 gdi32 gdiplus ole32 advapi32 dwmapi psapi shell32)
@@ -158,6 +186,7 @@ target_link_libraries(mass_cli
         mass_core
         mass_storage
 )
+mass_apply_compiler_flags(mass_cli)
 
 add_executable(mass_keygen
     src/cli/keygen_main.cpp
@@ -167,6 +196,7 @@ target_link_libraries(mass_keygen
     PRIVATE
         mass_core
 )
+mass_apply_compiler_flags(mass_keygen)
 
 if(MASS_BUILD_TESTS)
     enable_testing()
@@ -181,6 +211,10 @@ if(MASS_BUILD_TESTS)
         set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
         FetchContent_MakeAvailable(googletest)
     endif()
+
+    foreach(_gt_target IN ITEMS GTest::gtest GTest::gtest_main gtest gtest_main)
+        mass_mark_target_system(${_gt_target})
+    endforeach()
 
     add_executable(mass_tests
         tests/test_license.cpp
@@ -203,6 +237,7 @@ if(MASS_BUILD_TESTS)
             httplib::httplib
             GTest::gtest_main
     )
+    mass_apply_compiler_flags(mass_tests)
 
     if(WIN32)
         target_link_libraries(mass_tests PRIVATE ws2_32 crypt32 iphlpapi user32 gdi32 gdiplus ole32 advapi32 dwmapi psapi shell32)

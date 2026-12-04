@@ -14,6 +14,7 @@ namespace mass::hw {
 
 namespace {
 
+#ifndef _WIN32
 std::string read_trimmed_file(const char* path) {
     std::ifstream ifs(path);
     if (!ifs.is_open()) return {};
@@ -24,6 +25,7 @@ std::string read_trimmed_file(const char* path) {
     }
     return line;
 }
+#endif
 
 } // namespace
 

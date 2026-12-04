@@ -21,7 +21,20 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_BACKEND_DIR = REPO_ROOT / "backend"
 DEFAULT_BUILD_DIR = DEFAULT_BACKEND_DIR / "build"
 DEFAULT_ANDROID_DIR = REPO_ROOT / "android"
-DEFAULT_JBR_DIR = Path(r"C:\Program Files\Android\Android Studio\jbr")
+def _detect_java_home() -> Path:
+    exe = "java.exe" if sys.platform == "win32" else "java"
+    candidates = [Path(r"C:\Program Files\Android\Android Studio\jbr")]
+    for env_key in ("JAVA_HOME_21_X64", "JAVA_HOME_17_X64", "JAVA_HOME"):
+        val = os.environ.get(env_key)
+        if val:
+            candidates.append(Path(val))
+    for cand in candidates:
+        if (cand / "bin" / exe).is_file():
+            return cand
+    return Path(r"C:\Program Files\Android\Android Studio\jbr")
+
+
+DEFAULT_JBR_DIR = _detect_java_home()
 
 def _http_get_json(url: str, timeout: float = 5.0) -> Any:
     req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")

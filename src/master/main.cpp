@@ -1,0 +1,158 @@
+#include "mass/db.hpp"
+#include "mass/license.hpp"
+#include "mass/machine_id.hpp"
+#include "mass/master_server.hpp"
+#include "mass/rotating_log.hpp"
+
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <string>
+
+#ifdef _WIN32
+#include <winsock2.h>
+#include <windows.h>
+#endif
+
+namespace {
+
+#ifdef _WIN32
+struct WinsockGuard {
+    bool ok = false;
+    WinsockGuard() {
+        SetConsoleOutputCP(CP_UTF8);
+        SetConsoleCP(CP_UTF8);
+        WSADATA wsa{};
+        ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+    }
+    ~WinsockGuard() {
+        if (ok) WSACleanup();
+    }
+};
+#endif
+
+std::string read_file_str(const std::string& path) {
+    std::ifstream ifs(path);
+    if (!ifs.is_open()) return {};
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    return ss.str();
+}
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+#ifdef _WIN32
+    WinsockGuard wsa_guard;
+    if (!wsa_guard.ok) {
+        std::cerr << "[MASS Master V3] WSAStartup failed.\n";
+        return 1;
+    }
+#endif
+
+    mass::master::MasterConfig cfg;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto next = [&]() -> std::string {
+            return (i + 1 < argc) ? std::string(argv[++i]) : "";
+        };
+        if (arg == "--port") cfg.portal_port = std::stoi(next());
+        else if (arg == "--node-port") cfg.node_mtls_port = std::stoi(next());
+        else if (arg == "--db") cfg.db_path = next();
+        else if (arg == "--license") cfg.license_path = next();
+        else if (arg == "--pubkey") cfg.vendor_pubkey_path = next();
+        else if (arg == "--cert") cfg.server_cert_path = next();
+        else if (arg == "--key") cfg.server_key_path = next();
+        else if (arg == "--ca") cfg.ca_cert_path = next();
+        else if (arg == "--enable-discovery") cfg.enable_discovery = true;
+        else if (arg == "--log-file") cfg.log_file = next();
+        else if (arg == "--log-max-bytes") cfg.log_max_bytes = static_cast<std::size_t>(std::stoull(next()));
+        else if (arg == "--remote-url") cfg.remote_url_override = next();
+        else if (arg == "--max-payload-mb") cfg.max_payload_bytes = static_cast<std::size_t>(std::stoull(next())) * 1024ULL * 1024ULL;
+        else if (arg == "--pair-rate-limit") cfg.pair_rate_limit_per_min = static_cast<std::size_t>(std::stoull(next()));
+        else if (arg == "--challenge-rate-limit") cfg.challenge_rate_limit_per_min = static_cast<std::size_t>(std::stoull(next()));
+        else if (arg == "--require-e2e") cfg.require_e2e = true;
+        else if (arg == "--allow-plaintext-tunnel") cfg.allow_plaintext_tunnel = true;
+        else if (arg == "--require-attestation") cfg.require_attestation = true;
+        else if (arg == "--attestation-roots") cfg.attestation_roots_path = next();
+        else if (arg == "--cf-access-client-id") cfg.cf_access_client_id = next();
+        else if (arg == "--cf-access-client-secret") cfg.cf_access_client_secret = next();
+        else if (arg == "--require-ide-sig") cfg.require_ide_sig = true;
+        else if (arg == "--allowed-ide-cns") {
+            cfg.allowed_ide_cns.clear();
+            std::string cur;
+            for (char ch : next()) {
+                if (ch == ',' || ch == ';') {
+                    if (!cur.empty()) { cfg.allowed_ide_cns.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) cfg.allowed_ide_cns.push_back(cur);
+        }
+    }
+
+    auto read_env_opt = [](const char* name) -> std::string {
+#ifdef _WIN32
+        char* val = nullptr;
+        std::size_t len = 0;
+        if (_dupenv_s(&val, &len, name) == 0 && val != nullptr) {
+            const std::unique_ptr<char, decltype(&std::free)> guard(val, &std::free);
+            return std::string(val);
+        }
+        return {};
+#else
+        if (const char* val = std::getenv(name)) {
+            return std::string(val);
+        }
+        return {};
+#endif
+    };
+
+    if (cfg.remote_url_override.empty()) cfg.remote_url_override = read_env_opt("MASS_REMOTE_URL");
+    if (!cfg.require_e2e && read_env_opt("MASS_REQUIRE_E2E") == "1") cfg.require_e2e = true;
+    if (!cfg.require_attestation && read_env_opt("MASS_REQUIRE_ATTESTATION") == "1") cfg.require_attestation = true;
+    if (!cfg.require_ide_sig && read_env_opt("MASS_REQUIRE_IDE_SIG") == "1") cfg.require_ide_sig = true;
+    if (cfg.attestation_roots_path.empty()) cfg.attestation_roots_path = read_env_opt("MASS_ATTESTATION_ROOTS");
+    if (cfg.cf_access_client_id.empty()) cfg.cf_access_client_id = read_env_opt("MASS_CF_ACCESS_CLIENT_ID");
+    if (cfg.cf_access_client_secret.empty()) cfg.cf_access_client_secret = read_env_opt("MASS_CF_ACCESS_CLIENT_SECRET");
+
+    std::unique_ptr<mass::logging::RotatingFileTee> log_tee;
+    if (!cfg.log_file.empty()) {
+        log_tee = std::make_unique<mass::logging::RotatingFileTee>(cfg.log_file, cfg.log_max_bytes);
+    }
+
+    const std::string machine_id = mass::hw::get_master_machine_id();
+    std::cout << "[MASS Master V3] Hardware Machine ID: " << machine_id << "\n";
+
+    std::string pubkey_pem = mass::licensing::kEmbeddedVendorPublicKeyPem;
+    if (!cfg.vendor_pubkey_path.empty()) {
+        pubkey_pem = read_file_str(cfg.vendor_pubkey_path);
+        if (pubkey_pem.empty()) {
+            std::cerr << "[MASS Master V3] Failed to read vendor public key: " << cfg.vendor_pubkey_path << "\n";
+            return 1;
+        }
+    }
+
+    const auto lic_res = mass::licensing::load_and_verify_license(
+        cfg.license_path, machine_id, pubkey_pem);
+    if (!lic_res.valid || !lic_res.payload) {
+        std::cerr << "[MASS Master V3] LICENSE ERROR: " << lic_res.error << "\n";
+        return 1;
+    }
+
+    std::cout << "[MASS Master V3] License verified (max_nodes=" << lic_res.payload->max_nodes
+              << ", expires_at=" << lic_res.payload->expires_at << ")\n";
+
+    mass::storage::Database db(cfg.db_path);
+    if (!db.init_schema()) {
+        std::cerr << "[MASS Master V3] Failed to initialize SQLite schema at " << cfg.db_path << "\n";
+        return 1;
+    }
+
+    mass::master::MasterServer server(cfg, db, *lic_res.payload, machine_id);
+    return server.run();
+}

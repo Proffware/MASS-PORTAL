@@ -1009,7 +1009,7 @@ TEST(PcControlShellTest, SingleLineTurkishUtf8AndSpecialOperators) {
     if (!tmp_ec && !temp_dir.empty()) {
         const std::string prefix = "mass_shell_" + std::to_string(GetCurrentProcessId()) + "_";
         for (const auto& entry : fs::directory_iterator(temp_dir, tmp_ec)) {
-            const std::string fname = entry.path().filename().string();
+            const std::string fname = path_to_utf8(entry.path().filename());
             EXPECT_EQ(fname.rfind(prefix, 0), std::string::npos) << "Leftover temp script: " << fname;
         }
     }

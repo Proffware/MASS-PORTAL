@@ -1,86 +1,120 @@
-# MASS Backend (`v5.1.0` — Linux & Windows, C++20 / CMake)
+# MASS Portal (`v5.1.0`)
 
-This directory contains the native C++20 server and node agent behind MASS Portal. It compiles cleanly on Linux (x86_64 and ARM64 / Raspberry Pi) and Windows (MSVC + vcpkg), providing fleet telemetry, persistent remote shells, remote desktop streaming (X11/Wayland and Win32 GDI+/SendInput), SHA-256 verified file transfers, and local LLM (**SI**) integration via Ollama.
+MASS Portal is a self-hosted remote management and monitoring stack built for people who want direct control over their own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a Jetpack Compose Android app, providing live telemetry, a persistent remote shell, remote desktop streaming, SHA-256 verified file transfers, and an optional local LLM assistant (**SI**) backed by Ollama.
 
-## Ports
+> **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
 
-| Port | Binary | Protocol & Role |
-| :--- | :--- | :--- |
-| `6277` | `mass_master` | Android Portal HTTPS API (TLS 1.3, ECDSA P-256 + 30 s nonce + `X-MASS-E2E: v1`) |
-| `8444` | `mass_master` | Internal Node & IDE Coordinator (TLS 1.3 mTLS + `CN` role isolation) |
-| `8445` | `mass_node` | Node mTLS control endpoint (shell, remote desktop, file transfers, actions) |
-| `11434` | Ollama *(optional)* | Local LLM runtime (`/api/tags`, `/api/ps`, `/api/generate`) |
+## How It Fits Together
 
-> For off-LAN access, prefer connecting over a VPN like **Tailscale** or **WireGuard** rather than exposing these ports via router port forwarding.
+A typical setup runs one **Master** host on your network and one or more **Node** agents on Linux, Raspberry Pi, or Windows machines (the Master host usually runs a local Node agent for itself too).
 
-## Quick Launch
+- `backend/` — Core C++20 libraries and binaries: the Master coordinator (`:6277` Portal API, `:8444` internal mTLS), the Node agent (`:8445` mTLS), `mass-cli` for administration and per-node certificate issuance, GoogleTest unit tests, and libFuzzer targets.
+- `android/` — The Android Portal client written in Kotlin and Jetpack Compose. Signing keys stay in Android Keystore (StrongBox/TEE when available), requests are signed with ECDSA P-256, payloads are end-to-end encrypted with AES-256-GCM, and remote desktop supports H.264/MJPEG with touch input.
+- `tests/e2e/` — Isolated Python end-to-end and security regression suites.
+- `eus/` — Easy Update Scripts (`MASS_EUS_v5.1.0.sh` / `.bat`) for upgrading an existing v2.9–v5.0 setup in place without touching your keys, database, or certificates. See [EUS_v5.1.0_README.md](EUS_v5.1.0_README.md) for the full changelog and upgrade guide.
 
-### Windows
+## Ports & Network Layout
 
-```bat
-REM Start Master + local Node:
-start_mass_v3.bat
+| Port | Service | Scope | What It Handles |
+| :--- | :--- | :--- | :--- |
+| `6277` | `mass_master` | LAN / VPN | Android Portal HTTPS API — TLS 1.3, per-request 30 s ECDSA P-256 nonce auth, and CA-bound `X-MASS-E2E: v1` encryption |
+| `8444` | `mass_master` | Internal LAN only | Internal Node & IDE coordinator — TLS 1.3 mTLS with strict `CN` role and per-node identity checks |
+| `8445` | `mass_node` | Internal LAN only | Node control server — TLS 1.3 mTLS for shell sessions, file transfers, remote desktop, and system actions |
+| `11434` | Ollama *(optional)* | Localhost / LAN | Local LLM runtime used by the SI assistant |
 
-REM Join an additional Windows Node (copy certs\ca.crt, node.crt, node.key from Master first):
-setup_mass_node_v3.bat --master-ip <MASTER_IP>
-```
+> **Network Exposure Note:** Ports `8444` and `8445` must stay strictly on your internal network and should never be exposed to the internet. Even for `:6277`, accessing your Master over a VPN like **Tailscale** or **WireGuard** is safer than opening ports through router port forwarding.
 
-### Linux & Raspberry Pi
+## Security Model & Honest Trade-Offs
+
+To save you from having to dig through the source just to check the fundamentals, here is where v5.1.0 stands in code today—including the parts that still carry real trade-offs:
+
+1. **Project maturity:** This is a new, solo-developed project with no independent security audit yet. Treat it as pre-audit alpha software and follow least privilege.
+2. **Enforced by default vs. opt-in:** In v5.1.0, core defenses are **on by default**—not just documentation recommendations: `mass_master` enforces `require_e2e = true` (rejecting plaintext portal requests with `426`), `require_ide_sig = true`, `enforce_node_cert_cn = true`, pairing rate limits (`5 req/min/IP`), and a global 5-attempt pair-code lockout; `mass_node` enforces `require_cmd_sig = true`; and public `*.trycloudflare.com` quick tunnels are disabled by default. Two controls remain opt-in by necessity: `--require-attestation` / `--attestation-roots` (because emulators and non-GMS Android devices lack Google hardware attestation roots) and `--shell-allowlist` (because which leaf binaries are allowed depends on the host).
+3. **E2E key binding & first-pairing trust (TOFU):** To stop a TLS-terminating proxy or MITM from swapping the server's E2E key, the Master signs `"MASS-E2E-KEY-V1\n" + e2e_public_key_pem` with `master.key` and returns `e2e_key_signature_b64` alongside `master.crt`. Before encrypting anything, the Android app verifies that `master.crt` is valid, chains to your pinned `ca.crt`, and carries `CN=mass-master`, refusing plaintext fallback. That said, if you rely on first-use **TOFU** instead of copying `ca.crt` manually, that initial pairing moment is the weakest point—prefer pasting `backend/certs/ca.crt` directly or verifying the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` out of band.
+4. **6-digit pairing code protection:** A 6-digit code is valid for 60 seconds and single-use. To prevent brute-forcing (1-in-1,000,000 space), `/v1/device/pair` applies **both** per-IP rate limiting (`5 req/min/IP` default) and a global SQLite lockout that burns active codes immediately after **5 failed guesses** across any number of IPs.
+5. **Dedicated per-node certificates (`CN=<node_id>`):** Never copy a single shared `node.crt`/`node.key` across multiple hosts—if one machine were compromised, it would hold every node's identity and weaken lateral-movement isolation. Issue a dedicated keypair and certificate per machine with `mass-cli node issue-cert --node-id <ID> --ip <IP>`. By default, the Master enforces `peer_cn == node_id` (`403 Forbidden` on mismatch) and checks the target node's `CN` on outbound mTLS connections.
+6. **`--shell-allowlist` interpreter pitfall:** Putting shells or script interpreters (`bash`, `sh`, `powershell`, `pwsh`, `cmd`, `python*`, `perl*`, `ruby*`, `node`, `awk`, `env`, `xargs`, `sudo`, etc.) into `--shell-allowlist` effectively voids the restriction. List only specific leaf binaries (such as `systemctl`, `df`, `uptime`). `mass_node` enforces this by refusing interpreters and exec wrappers both at startup and at runtime by default.
+7. **`sudo` passwords over the network:** The protocol still allows sending a `sudo` password for interactive convenience (protected inside the E2E envelope and zeroed from memory immediately after use), but this is not recommended in production. Prefer narrow `NOPASSWD:` entries in `/etc/sudoers.d/mass-node` scoped to only the exact commands you need.
+8. **Ports & remote access:** Keep `8444` and `8445` LAN-only, and prefer Tailscale or WireGuard over forwarding `6277` on your router.
+9. **SHA-256 verification caveat:** Verifying EUS scripts against `eus/SHA256SUMS.txt` hosted in the **same** GitHub Release catches corrupted downloads and third-party mirror tampering, not a compromised GitHub account that modifies both files together. Inspect the script before running it, check against a signed commit, or build directly from source.
+
+For full threat-model details, flags, and revocation commands, see [SECURITY.md](SECURITY.md).
+
+## Building from Source
+
+### Linux & Raspberry Pi (x86_64 / ARM64)
 
 ```bash
 sudo apt update
-sudo apt install -y build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev scrot xdotool wmctrl ffmpeg
+sudo apt install -y build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
 
-chmod +x start_mass_v3.bash setup_mass_node_v3.bash scripts/mass_server.sh scripts/mass_node.sh
-./start_mass_v3.bash
-
-# Join an additional Linux Node (copy certs/ca.crt, node.crt, node.key from Master first):
-./setup_mass_node_v3.bash --master-ip <MASTER_IP>
+cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release
+cmake --build backend/build -j"$(nproc)"
+ctest --test-dir backend/build --output-on-failure
 ```
 
-## Manual Build & Unit Tests
-
-### Linux
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure
-```
-
-To build with `-Werror` and ASan/UBSan enabled (as run in CI):
-
-```bash
-cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMASS_WERROR=ON -DMASS_ENABLE_SANITIZERS=ON
-cmake --build build-asan -j"$(nproc)"
-ctest --test-dir build-asan --output-on-failure
-```
+For remote desktop capture and input injection on X11 hosts, also install `scrot`, `xdotool`, `wmctrl`, and `ffmpeg`.
 
 ### Windows (MSVC + vcpkg)
 
 ```powershell
 vcpkg install openssl:x64-windows sqlite3:x64-windows nlohmann-json:x64-windows
-cmake -S . -B build -A x64 `
+
+cmake -S backend -B backend/build -A x64 `
   -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake" `
   -DVCPKG_TARGET_TRIPLET=x64-windows
-cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure
+cmake --build backend/build --config Release --parallel
+ctest --test-dir backend/build -C Release --output-on-failure
 ```
 
-## Managing Devices & Keys (`mass-cli`)
+### Android Client
+
+Requires JDK 21 (or the JBR bundled with Android Studio) and the Android SDK:
 
 ```bash
-# Generate a fresh 6-digit pairing code (valid for 60 seconds)
-./build/mass-cli --db mass_state.db device pair-code
-
-# Show paired device and cluster status
-./build/mass-cli --db mass_state.db status
-
-# Revoke a lost phone or IDE key
-./build/mass-cli --db mass_state.db device revoke
-./build/mass-cli --db mass_state.db ide revoke
+cd android
+./gradlew testDebugUnitTest assembleDebug
 ```
 
-## Security
+## Quick Start
 
-See [SECURITY.md](SECURITY.md) for the threat model and hardening flags (`--require-e2e`, `--require-cmd-sig`, `--require-attestation`, Named Cloudflare Tunnel, and `--shell-allowlist`).
+### 1. Start the Master (plus local Node)
+
+The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generation, hardware-bound license creation, firewall rules, and service startup, then print a 6-digit pairing code and the Master CA's SHA-256 fingerprint:
+
+- **Linux:**
+  ```bash
+  cd backend
+  chmod +x start_mass_v3.bash && ./start_mass_v3.bash
+  ```
+- **Windows:**
+  ```bat
+  cd backend
+  start_mass_v3.bat
+  ```
+
+### 2. Add Additional Nodes
+
+Each node needs its own unique ECDSA P-256 certificate (`CN=<NODE_ID>`) signed by the Master's internal CA. No private keys are shipped in this repository.
+
+1. On the Master host, issue a dedicated certificate bundle for the new machine:
+   ```bash
+   ./backend/build/mass-cli node issue-cert --node-id <NODE_ID> --ip <NODE_IP>
+   ```
+   *(Windows: `backend\build\Release\mass-cli.exe node issue-cert --node-id <NODE_ID> --ip <NODE_IP>`)*
+2. Copy the generated `certs/nodes/<NODE_ID>/{ca.crt,node.crt,node.key}` files into `backend/certs/` on that host.
+3. Run the node setup script with the matching `--node-id` and your Master's LAN or VPN address:
+   - **Linux / Raspberry Pi:** `chmod +x setup_mass_node_v3.bash && ./setup_mass_node_v3.bash --node-id <NODE_ID> --master-ip <MASTER_IP>`
+   - **Windows:** `setup_mass_node_v3.bat --node-id <NODE_ID> --master-ip <MASTER_IP>`
+
+### 3. Pair the Android App
+
+Open **Settings** in the Android app, set the Master URL (`https://<MASTER_IP>:6277`), paste `backend/certs/ca.crt` directly (or verify the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` instead of blind TOFU), and enter the 6-digit code.
+
+## Further Reading
+
+- [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, default protections, and known limitations
+- [EUS_v5.1.0_README.md](EUS_v5.1.0_README.md) — Detailed v5.1.0 changelog and Easy Update Script guide
+- [backend/starter_guide.md](backend/starter_guide.md) — Step-by-step setup, pairing, and daily administration
+- [backend/README.md](backend/README.md) — Backend build options and `mass-cli` reference
+- [CHANGELOG.md](CHANGELOG.md) — Release history

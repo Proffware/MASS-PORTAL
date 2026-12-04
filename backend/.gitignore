@@ -1,0 +1,8 @@
+build/
+certs/
+*.key
+*.crt
+*.pem
+license.mass
+mass_state.db*
+*.log

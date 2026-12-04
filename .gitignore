@@ -1,0 +1,38 @@
+# Build outputs
+backend/build/
+backend/build-*/
+android/build/
+android/app/build/
+android/.gradle/
+android/.kotlin/
+android/.cxx/
+android/.externalNativeBuild/
+
+# Local secrets, certs, licenses & runtime state
+backend/certs/
+backend/logs/
+backend/.eus_backups/
+backend/bin/
+backend/license.mass
+backend/mass_state.db*
+backend/vendor_*.pem
+backend/.mass_*
+*.key
+*.crt
+*.pem
+*.log
+*.keystore
+*.jks
+android/local.properties
+
+# IDE & OS
+.vscode/
+.idea/
+android/.idea/
+*.iml
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+github-release/
+*.zip

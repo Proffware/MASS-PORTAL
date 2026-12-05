@@ -2,6 +2,8 @@
 
 ## [5.2.0] - 2026-12-05
 
+> **Upgrade recommended for `v5.1.0` and earlier:** Closes Linux remote-desktop command injection (`cpp/command-line-injection`), custom `TrustManager` (`java/insecure-trustmanager`), and unbacked biometric callback (`java/android/insecure-local-authentication`) findings.
+
 ### Security & Static Analysis (0 Open CodeQL Alerts)
 - **Zero-Shell Remote Desktop (`remote_desktop.cpp`):** Replaced all `std::system()` and `popen()` calls with direct `fork()` / `execvp()` and `PATH` + `access()` on Linux and `SearchPathA()` / `CreateProcessA()` on Windows; added strict `sanitize_x11_display()` validation across JPEG, H.264, and MJPEG capture paths (fixes `cpp/command-line-injection`).
 - **Standard JCA TLS Trust (`MassApiClient.kt`):** Removed custom `compositeTm` `X509TrustManager` in favor of a combined `KeyStore` + standard `TrustManagerFactory`; public hosts in `pairDeviceWithTofu()` now use platform roots directly, and private LAN TOFU validates `checkValidity()` + `CN=mass-master` during handshake (fixes `java/insecure-trustmanager`).

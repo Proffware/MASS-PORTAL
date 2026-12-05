@@ -3,6 +3,8 @@
 MASS Portal is a self-hosted remote management and monitoring stack built for people who want direct control over their own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a Jetpack Compose Android app, providing live telemetry, a persistent remote shell, remote desktop streaming, SHA-256 verified file transfers, and an optional local LLM assistant (**SI**) backed by Ollama.
 
 > **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
+>
+> **Upgrade Recommended (`v5.1.0` and earlier):** If you are running `v5.1.0` or older, upgrading to `v5.2.0` is recommended. This release closes four CodeQL findings—including a Linux remote-desktop OS command injection (`cpp/command-line-injection` in `remote_desktop.cpp`), replaces the custom TLS `X509TrustManager` wrapper with a standard JCA `TrustManagerFactory` (`java/insecure-trustmanager`), and binds Android `BiometricPrompt` confirmations to a hardware-backed `AndroidKeyStore` `CryptoObject` (`java/android/insecure-local-authentication`). See [EUS_v5.2.0_README.md](EUS_v5.2.0_README.md) or run the updater with `--readme`.
 
 ## How It Fits Together
 
@@ -30,7 +32,7 @@ To save you from having to dig through the source just to check the fundamentals
 
 1. **Project maturity:** This is a new, solo-developed project with no independent security audit yet. Treat it as pre-audit alpha software and follow least privilege.
 2. **Enforced by default vs. opt-in:** Starting in v5.1.0 and carried into v5.2.0, core defenses are **on by default**—not just documentation recommendations: `mass_master` enforces `require_e2e = true` (rejecting plaintext portal requests with `426`), `require_ide_sig = true`, `enforce_node_cert_cn = true`, pairing rate limits (`5 req/min/IP`), and a global 5-attempt pair-code lockout; `mass_node` enforces `require_cmd_sig = true`; and public `*.trycloudflare.com` quick tunnels are disabled by default. Two controls remain opt-in by necessity: `--require-attestation` / `--attestation-roots` (because emulators and non-GMS Android devices lack Google hardware attestation roots) and `--shell-allowlist` (because which leaf binaries are allowed depends on the host).
-3. **E2E key binding & first-pairing trust (TOFU):** To stop a TLS-terminating proxy or MITM from swapping the server's E2E key, the Master signs `"MASS-E2E-KEY-V1\n" + e2e_public_key_pem` with `master.key` and returns `e2e_key_signature_b64` alongside `master.crt`. Before encrypting anything, the Android app verifies that `master.crt` is valid, chains to your pinned `ca.crt`, and carries `CN=mass-master`, refusing plaintext fallback. That said, if you rely on first-use **TOFU** instead of copying `ca.crt` manually, that initial pairing moment is the weakest point—prefer pasting `backend/certs/ca.crt` directly or verifying the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` out of band.
+3. **Transport TLS vs. E2E key binding & first-pairing trust (TOFU):** Transport TLS validation depends on the address scope: **public / tunnel URLs** validate the outer HTTPS certificate against Android's **system CA trust store** (skipping TOFU on first pairing), while **private LAN addresses** validate the Master's self-signed certificate against your **pinned `ca.crt`**. At the application layer (`X-MASS-E2E: v1`), to stop a TLS-terminating proxy or MITM from swapping the server's E2E key, the Master signs `"MASS-E2E-KEY-V1\n" + e2e_public_key_pem` with `master.key` and returns `e2e_key_signature_b64` alongside `master.crt`; whenever `ca.crt` is pinned (imported manually or saved during pairing), the Android app verifies that `master.crt` is valid, chains to that pinned `ca.crt`, and carries `CN=mass-master`—refusing plaintext fallback. If you rely on first-use **LAN TOFU** instead of copying `ca.crt` manually, that initial pairing moment is the weakest point: prefer pasting `backend/certs/ca.crt` directly or verifying the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` out of band.
 4. **6-digit pairing code protection:** A 6-digit code is valid for 60 seconds and single-use. To prevent brute-forcing (1-in-1,000,000 space), `/v1/device/pair` applies **both** per-IP rate limiting (`5 req/min/IP` default) and a global SQLite lockout that burns active codes immediately after **5 failed guesses** across any number of IPs.
 5. **Dedicated per-node certificates (`CN=<node_id>`):** Never copy a single shared `node.crt`/`node.key` across multiple hosts—if one machine were compromised, it would hold every node's identity and weaken lateral-movement isolation. Issue a dedicated keypair and certificate per machine with `mass-cli node issue-cert --node-id <ID> --ip <IP>`. By default, the Master enforces `peer_cn == node_id` (`403 Forbidden` on mismatch) and checks the target node's `CN` on outbound mTLS connections.
 6. **`--shell-allowlist` interpreter pitfall:** Putting shells or script interpreters (`bash`, `sh`, `powershell`, `pwsh`, `cmd`, `python*`, `perl*`, `ruby*`, `node`, `awk`, `env`, `xargs`, `sudo`, etc.) into `--shell-allowlist` effectively voids the restriction. List only specific leaf binaries (such as `systemctl`, `df`, `uptime`). `mass_node` enforces this by refusing interpreters and exec wrappers both at startup and at runtime by default.
@@ -80,7 +82,11 @@ cd android
 
 ### 1. Start the Master (plus local Node)
 
-The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generation, hardware-bound license creation, firewall rules, and service startup, then print a 6-digit pairing code and the Master CA's SHA-256 fingerprint:
+The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generation, local `license.mass` generation, firewall rules, and service startup, then print a 6-digit pairing code and the Master CA's SHA-256 fingerprint:
+
+> *Notes:*
+> - **About `license.mass`:** There is no phone-home, cloud activation, or paid restriction. `license.mass` is a local, offline Ed25519-signed node-quota/machine-ID file self-signed automatically by the bundled `mass_keygen` tool (`vendor_priv.pem` / `vendor_pub.pem`, default `--max-nodes 16`); you can re-sign it with any `--max-nodes` or expiry anytime.
+> - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v5.2.0`, read dynamically from `backend/VERSION`).
 
 - **Linux:**
   ```bash
@@ -102,7 +108,7 @@ Each node needs its own unique ECDSA P-256 certificate (`CN=<NODE_ID>`) signed b
    ./backend/build/mass-cli node issue-cert --node-id <NODE_ID> --ip <NODE_IP>
    ```
    *(Windows: `backend\build\Release\mass-cli.exe node issue-cert --node-id <NODE_ID> --ip <NODE_IP>`)*
-2. Copy the generated `certs/nodes/<NODE_ID>/{ca.crt,node.crt,node.key}` files into `backend/certs/` on that host.
+2. Transfer the generated `certs/nodes/<NODE_ID>/{ca.crt,node.crt,node.key}` files into `backend/certs/` on that host over an **encrypted channel** (for example `scp` or SFTP, setting `chmod 600 node.key` on Linux), and **delete the `certs/nodes/<NODE_ID>/` copy from the Master** afterward so the Master does not retain every node's private key.
 3. Run the node setup script with the matching `--node-id` and your Master's LAN or VPN address:
    - **Linux / Raspberry Pi:** `chmod +x setup_mass_node_v3.bash && ./setup_mass_node_v3.bash --node-id <NODE_ID> --master-ip <MASTER_IP>`
    - **Windows:** `setup_mass_node_v3.bat --node-id <NODE_ID> --master-ip <MASTER_IP>`

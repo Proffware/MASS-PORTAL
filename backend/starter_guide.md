@@ -15,7 +15,7 @@ Pick one always-on machine (Linux server, Raspberry Pi, or Windows PC) to act as
   chmod +x start_mass_v3.bash && ./start_mass_v3.bash
   ```
 
-On the first run, the script asks for a friendly device name and role, builds the C++20 binaries, generates your private X.509 v3 TLS/mTLS certificates under `certs/`, creates a hardware-bound Ed25519 `license.mass`, starts both `mass_master` and a local `mass_node`, and prints a **6-digit pairing code** valid for 60 seconds.
+On the first run, the script asks for a friendly device name and role, builds the C++20 binaries, generates your private X.509 v3 TLS/mTLS certificates under `certs/`, creates a local offline Ed25519 `license.mass` via `mass_keygen` (self-signed, no phone-home or paywall; encodes your machine ID and configurable `--max-nodes` cap, default `16`), starts both `mass_master` and a local `mass_node`, and prints a **6-digit pairing code** valid for 60 seconds. *(The `v3` suffix in `start_mass_v3.*` / `setup_mass_node_v3.*` is kept only for backward compatibility with existing shortcuts and services; runtime version `v5.2.0` comes from `backend/VERSION`.)*
 
 ## 2. Pair the Android App
 
@@ -37,7 +37,7 @@ Each node must have its own **dedicated ECDSA P-256 certificate** (`CN=<NODE_ID>
 1. On the Master host, issue a dedicated certificate bundle for the new machine:
    - **Linux:** `./build/mass-cli node issue-cert --node-id <NODE_ID> --ip <NODE_IP>`
    - **Windows:** `build\Release\mass-cli.exe node issue-cert --node-id <NODE_ID> --ip <NODE_IP>`
-2. Copy the three files generated inside `certs/nodes/<NODE_ID>/` (`ca.crt`, `node.crt`, `node.key`) into `backend/certs/` on that specific host.
+2. Transfer the three files generated inside `certs/nodes/<NODE_ID>/` (`ca.crt`, `node.crt`, `node.key`) into `backend/certs/` on that specific host over an **encrypted channel** (e.g. `scp` or SFTP, with `chmod 600 node.key` on Linux), and **delete the `certs/nodes/<NODE_ID>/` staging copy on the Master** afterward so the Master does not keep copies of node private keys.
 3. Run the node installer with the matching `--node-id` and your Master's IP address:
    - **Linux / Raspberry Pi:**
      ```bash
@@ -53,7 +53,7 @@ The installer compiles `mass_node`, opens `:8445` on the local firewall, registe
 
 ## 4. Upgrading an Existing Setup (EUS v5.2.0)
 
-If you already have an older MASS Portal setup (v2.9–v5.0), use the Easy Update Script from `eus/` instead of reinstalling from scratch. It automatically backs up changed files and preserves `certs/`, `license.mass`, `mass_state.db*`, `local.properties`, and `*.keystore`:
+If you already have an older MASS Portal setup (v2.9–v5.1.0), use the Easy Update Script from `eus/` instead of reinstalling from scratch. It automatically backs up changed files and preserves `certs/`, `license.mass`, `mass_state.db*`, `local.properties`, and `*.keystore`:
 
 - **Linux / Raspberry Pi:** `chmod +x eus/MASS_EUS_v5.2.0.sh && ./eus/MASS_EUS_v5.2.0.sh` (`--readme` prints embedded notes)
 - **Windows:** `eus\MASS_EUS_v5.2.0.bat` (`--readme` prints embedded notes)

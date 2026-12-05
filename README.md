@@ -1,4 +1,4 @@
-# MASS Portal (`v5.1.0`)
+# MASS Portal (`v5.2.0`)
 
 MASS Portal is a self-hosted remote management and monitoring stack built for people who want direct control over their own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a Jetpack Compose Android app, providing live telemetry, a persistent remote shell, remote desktop streaming, SHA-256 verified file transfers, and an optional local LLM assistant (**SI**) backed by Ollama.
 
@@ -11,7 +11,7 @@ A typical setup runs one **Master** host on your network and one or more **Node*
 - `backend/` — Core C++20 libraries and binaries: the Master coordinator (`:6277` Portal API, `:8444` internal mTLS), the Node agent (`:8445` mTLS), `mass-cli` for administration and per-node certificate issuance, GoogleTest unit tests, and libFuzzer targets.
 - `android/` — The Android Portal client written in Kotlin and Jetpack Compose. Signing keys stay in Android Keystore (StrongBox/TEE when available), requests are signed with ECDSA P-256, payloads are end-to-end encrypted with AES-256-GCM, and remote desktop supports H.264/MJPEG with touch input.
 - `tests/e2e/` — Isolated Python end-to-end and security regression suites.
-- `eus/` — Easy Update Scripts (`MASS_EUS_v5.1.0.sh` / `.bat`) for upgrading an existing v2.9–v5.0 setup in place without touching your keys, database, or certificates. See [EUS_v5.1.0_README.md](EUS_v5.1.0_README.md) for the full changelog and upgrade guide.
+- `eus/` — Easy Update Scripts (`MASS_EUS_v5.2.0.sh` / `.bat`) for upgrading an existing v2.9–v5.1 setup in place without touching your keys, database, or certificates. See [EUS_v5.2.0_README.md](EUS_v5.2.0_README.md) (also embedded inside both EUS scripts via `--readme`) for the full changelog and upgrade guide.
 
 ## Ports & Network Layout
 
@@ -26,10 +26,10 @@ A typical setup runs one **Master** host on your network and one or more **Node*
 
 ## Security Model & Honest Trade-Offs
 
-To save you from having to dig through the source just to check the fundamentals, here is where v5.1.0 stands in code today—including the parts that still carry real trade-offs:
+To save you from having to dig through the source just to check the fundamentals, here is where v5.2.0 stands in code today—including the parts that still carry real trade-offs:
 
 1. **Project maturity:** This is a new, solo-developed project with no independent security audit yet. Treat it as pre-audit alpha software and follow least privilege.
-2. **Enforced by default vs. opt-in:** In v5.1.0, core defenses are **on by default**—not just documentation recommendations: `mass_master` enforces `require_e2e = true` (rejecting plaintext portal requests with `426`), `require_ide_sig = true`, `enforce_node_cert_cn = true`, pairing rate limits (`5 req/min/IP`), and a global 5-attempt pair-code lockout; `mass_node` enforces `require_cmd_sig = true`; and public `*.trycloudflare.com` quick tunnels are disabled by default. Two controls remain opt-in by necessity: `--require-attestation` / `--attestation-roots` (because emulators and non-GMS Android devices lack Google hardware attestation roots) and `--shell-allowlist` (because which leaf binaries are allowed depends on the host).
+2. **Enforced by default vs. opt-in:** Starting in v5.1.0 and carried into v5.2.0, core defenses are **on by default**—not just documentation recommendations: `mass_master` enforces `require_e2e = true` (rejecting plaintext portal requests with `426`), `require_ide_sig = true`, `enforce_node_cert_cn = true`, pairing rate limits (`5 req/min/IP`), and a global 5-attempt pair-code lockout; `mass_node` enforces `require_cmd_sig = true`; and public `*.trycloudflare.com` quick tunnels are disabled by default. Two controls remain opt-in by necessity: `--require-attestation` / `--attestation-roots` (because emulators and non-GMS Android devices lack Google hardware attestation roots) and `--shell-allowlist` (because which leaf binaries are allowed depends on the host).
 3. **E2E key binding & first-pairing trust (TOFU):** To stop a TLS-terminating proxy or MITM from swapping the server's E2E key, the Master signs `"MASS-E2E-KEY-V1\n" + e2e_public_key_pem` with `master.key` and returns `e2e_key_signature_b64` alongside `master.crt`. Before encrypting anything, the Android app verifies that `master.crt` is valid, chains to your pinned `ca.crt`, and carries `CN=mass-master`, refusing plaintext fallback. That said, if you rely on first-use **TOFU** instead of copying `ca.crt` manually, that initial pairing moment is the weakest point—prefer pasting `backend/certs/ca.crt` directly or verifying the Master CA SHA-256 fingerprint printed by `mass-cli device pair-code` out of band.
 4. **6-digit pairing code protection:** A 6-digit code is valid for 60 seconds and single-use. To prevent brute-forcing (1-in-1,000,000 space), `/v1/device/pair` applies **both** per-IP rate limiting (`5 req/min/IP` default) and a global SQLite lockout that burns active codes immediately after **5 failed guesses** across any number of IPs.
 5. **Dedicated per-node certificates (`CN=<node_id>`):** Never copy a single shared `node.crt`/`node.key` across multiple hosts—if one machine were compromised, it would hold every node's identity and weaken lateral-movement isolation. Issue a dedicated keypair and certificate per machine with `mass-cli node issue-cert --node-id <ID> --ip <IP>`. By default, the Master enforces `peer_cn == node_id` (`403 Forbidden` on mismatch) and checks the target node's `CN` on outbound mTLS connections.
@@ -114,7 +114,7 @@ Open **Settings** in the Android app, set the Master URL (`https://<MASTER_IP>:6
 ## Further Reading
 
 - [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, default protections, and known limitations
-- [EUS_v5.1.0_README.md](EUS_v5.1.0_README.md) — Detailed v5.1.0 changelog and Easy Update Script guide
+- [EUS_v5.2.0_README.md](EUS_v5.2.0_README.md) — Detailed v5.2.0 changelog and Easy Update Script guide (also embedded in `MASS_EUS_v5.2.0.{sh,bat}`)
 - [backend/starter_guide.md](backend/starter_guide.md) — Step-by-step setup, pairing, and daily administration
 - [backend/README.md](backend/README.md) — Backend build options and `mass-cli` reference
 - [CHANGELOG.md](CHANGELOG.md) — Release history

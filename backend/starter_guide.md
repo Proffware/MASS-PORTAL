@@ -1,4 +1,4 @@
-# MASS Portal `v5.1.0` — Getting Started Guide
+# MASS Portal `v5.2.0` — Getting Started Guide
 
 This guide walks through setting up a Master machine, pairing the Android Portal app, adding extra Linux/Raspberry Pi/Windows nodes, and handling common day-to-day administration tasks.
 
@@ -51,12 +51,12 @@ Each node must have its own **dedicated ECDSA P-256 certificate** (`CN=<NODE_ID>
 
 The installer compiles `mass_node`, opens `:8445` on the local firewall, registers the background service (with agent-side command signature verification enabled by default), and connects back to the Master over `:8444`.
 
-## 4. Upgrading an Existing Setup (EUS v5.1.0)
+## 4. Upgrading an Existing Setup (EUS v5.2.0)
 
 If you already have an older MASS Portal setup (v2.9–v5.0), use the Easy Update Script from `eus/` instead of reinstalling from scratch. It automatically backs up changed files and preserves `certs/`, `license.mass`, `mass_state.db*`, `local.properties`, and `*.keystore`:
 
-- **Linux / Raspberry Pi:** `chmod +x eus/MASS_EUS_v5.1.0.sh && ./eus/MASS_EUS_v5.1.0.sh`
-- **Windows:** `eus\MASS_EUS_v5.1.0.bat`
+- **Linux / Raspberry Pi:** `chmod +x eus/MASS_EUS_v5.2.0.sh && ./eus/MASS_EUS_v5.2.0.sh` (`--readme` prints embedded notes)
+- **Windows:** `eus\MASS_EUS_v5.2.0.bat` (`--readme` prints embedded notes)
 
 Useful flags: `--check`, `--lang en|tr`, `--dir <path>`, `--android-dir <path>`, `--yes`, `--rollback`.
 

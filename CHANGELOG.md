@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.2.0] - 2026-12-05
+
+### Security & Static Analysis (0 Open CodeQL Alerts)
+- **Zero-Shell Remote Desktop (`remote_desktop.cpp`):** Replaced all `std::system()` and `popen()` calls with direct `fork()` / `execvp()` and `PATH` + `access()` on Linux and `SearchPathA()` / `CreateProcessA()` on Windows; added strict `sanitize_x11_display()` validation across JPEG, H.264, and MJPEG capture paths (fixes `cpp/command-line-injection`).
+- **Standard JCA TLS Trust (`MassApiClient.kt`):** Removed custom `compositeTm` `X509TrustManager` in favor of a combined `KeyStore` + standard `TrustManagerFactory`; public hosts in `pairDeviceWithTofu()` now use platform roots directly, and private LAN TOFU validates `checkValidity()` + `CN=mass-master` during handshake (fixes `java/insecure-trustmanager`).
+- **Hardware-Backed Biometric `CryptoObject` (`MassSecurity.kt`, `MainActivity.kt`):** Bound `BiometricPrompt` confirmations to a per-use AES-256-GCM key in `AndroidKeyStore` (`timeout = 0` on API 30+, `-1` on API 28–29) sealing a random 32-byte challenge inside `onAuthenticationSucceeded` with `KeyPermanentlyInvalidatedException` recovery; removed deprecated `setUserAuthenticationValidityDurationSeconds(30)` on the EC signing key for API < 30 (fixes `java/android/insecure-local-authentication`).
+- **CI & CodeQL Hardening:** Moved CodeQL C++ builds out of tree (`${RUNNER_TEMP}/build-codeql`), added `.github/codeql/codeql-config.yml` excluding `_deps/**`, added per-language SARIF `category: "/language:${{ matrix.language }}"`, enabled clean `in-process` non-incremental Kotlin compilation for CodeQL tracing, and upgraded GitHub Actions to Node 24-ready versions (`checkout@v6`, `setup-java@v5`, `setup-python@v6`, `setup-gradle@v6`, `codeql-action@v4`).
+
+### Versioning & EUS Updater
+- **Single-Source-of-Truth Versioning (`backend/VERSION`):** Wired CMake (`MASS_VERSION*` definitions), C++ logs/banners/`/v1/health` (`V5.2.0`), `mass-cli`/`mass_keygen`, Android (`android/VERSION`, `build.gradle.kts` `versionCode = 50200` / `versionName = "V5.2.0"`, Compose `resValues`), all 7 bash/bat launcher & service scripts, and E2E contract tests to derive version labels directly from `VERSION`.
+- **Self-Contained EUS Release Notes:** Updated `MASS_EUS_v5.2.0.{sh,bat}` to embed and extract `EUS_v5.2.0_README.md` (with `--readme` / `--notes` preview and `--rollback` support), display bilingual TR/EN changelog highlights at startup, write/roll back `android/VERSION`, include `src/cli/keygen_main.cpp`, and refresh `Description=MASS Backend V...` in existing Linux `systemd` units.
+
 ## [5.1.0] - 2026-12-04
 
 ### Security Hardening

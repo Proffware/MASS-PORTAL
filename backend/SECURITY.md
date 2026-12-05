@@ -1,6 +1,6 @@
 # Security Policy & Threat Model (Pre-Audit Alpha)
 
-> **Pre-Audit Alpha Notice:** MASS Portal (`mass_master`, `mass_node`, `mass-cli`, and the Android Portal client) is a young, solo-developed project and has **not** undergone an independent third-party security audit. While v5.1.0 enforces core cryptographic protections by default, you should treat it with appropriate caution on sensitive hosts, follow least privilege, and review the guarantees and limitations below before deploying.
+> **Pre-Audit Alpha Notice:** MASS Portal (`mass_master`, `mass_node`, `mass-cli`, and the Android Portal client) is a young, solo-developed project and has **not** undergone an independent third-party security audit. While v5.2.0 enforces core cryptographic protections by default, you should treat it with appropriate caution on sensitive hosts, follow least privilege, and review the guarantees and limitations below before deploying.
 
 ---
 
@@ -8,7 +8,7 @@
 
 A common pitfall in self-hosted tools is shipping security features behind flags nobody remembers to pass. Starting in v5.1.0, core protections are **enforced by default in code**:
 
-| Control | Default in v5.1.0 | Notes |
+| Control | Default in v5.2.0 | Notes |
 | :--- | :--- | :--- |
 | Application-layer E2E (`require_e2e`) | **Enabled** | `mass_master` rejects plaintext portal requests with `426` (opt-out: `--allow-plaintext-e2e`). |
 | Agent-side command signature (`require_cmd_sig`) | **Enabled** | `mass_node` independently verifies phone/IDE ECDSA P-256 signatures and caches nonces (opt-out: `--allow-unsigned-cmd`). |

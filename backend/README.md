@@ -1,4 +1,4 @@
-# MASS Backend (`v5.1.0` — Linux & Windows, C++20 / CMake)
+# MASS Backend (`v5.2.0` — Linux & Windows, C++20 / CMake)
 
 This directory contains the native C++20 server and node agent behind MASS Portal. It compiles cleanly on Linux (x86_64 and ARM64 / Raspberry Pi) and Windows (MSVC + vcpkg), providing fleet telemetry, persistent remote shells, remote desktop streaming (X11/Wayland and Win32 GDI+/SendInput), SHA-256 verified file transfers, and local LLM (**SI**) integration via Ollama.
 

@@ -215,50 +215,25 @@ object MassApiClient {
             val defaultTmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
                 init(null as KeyStore?)
             }
-            val systemTm = defaultTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
-            val pinnedTm: X509TrustManager? = if (trimmed.isNotEmpty()) {
+            val trustManagers: Array<TrustManager> = if (trimmed.isNotEmpty()) {
+                val systemTm = defaultTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
                 val cf = CertificateFactory.getInstance("X.509")
-                val cert = cf.generateCertificate(ByteArrayInputStream(trimmed.toByteArray(Charsets.UTF_8)))
-                val ks = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+                val pinnedCert = cf.generateCertificate(ByteArrayInputStream(trimmed.toByteArray(Charsets.UTF_8)))
+                val combinedKs = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
                     load(null, null)
-                    setCertificateEntry("mass_ca", cert)
+                    systemTm?.acceptedIssuers?.forEachIndexed { idx, issuer ->
+                        setCertificateEntry("sys_ca_$idx", issuer)
+                    }
+                    setCertificateEntry("mass_ca", pinnedCert)
                 }
-                TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(ks) }
-                    .trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
+                TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                    init(combinedKs)
+                }.trustManagers
             } else {
-                null
-            }
-            val compositeTm = object : X509TrustManager {
-                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                    throw CertificateException("Client certificate verification is not supported on Android client")
-                }
-
-                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                    var sysErr: CertificateException? = null
-                    if (systemTm != null) {
-                        try {
-                            systemTm.checkServerTrusted(chain, authType)
-                            return
-                        } catch (e: CertificateException) {
-                            sysErr = e
-                        }
-                    }
-                    if (pinnedTm != null) {
-                        pinnedTm.checkServerTrusted(chain, authType)
-                        return
-                    }
-                    throw sysErr ?: CertificateException("Untrusted server certificate and no CA certificate pinned")
-                }
-
-                override fun getAcceptedIssuers(): Array<X509Certificate> {
-                    val issuers = mutableListOf<X509Certificate>()
-                    systemTm?.acceptedIssuers?.let { issuers.addAll(it) }
-                    pinnedTm?.acceptedIssuers?.let { issuers.addAll(it) }
-                    return issuers.toTypedArray()
-                }
+                defaultTmf.trustManagers
             }
             val sslCtx = SSLContext.getInstance("TLS").apply {
-                init(null, arrayOf<TrustManager>(compositeTm), SecureRandom())
+                init(null, trustManagers, SecureRandom())
             }
             val factory = Tls13SocketFactory(sslCtx.socketFactory)
             cachedSslPem = trimmed
@@ -367,46 +342,57 @@ object MassApiClient {
             init(null as KeyStore?)
         }
         val systemTm = defaultTmf.trustManagers.filterIsInstance<X509TrustManager>().firstOrNull()
-        var systemTrusted = false
+        var systemTrusted = !lanAllowed
         var capturedLeafCert: X509Certificate? = null
 
-        val tofuPairingTm = object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                throw CertificateException("Client certificate verification is not supported on Android client")
-            }
+        val defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+        val pairingTrustManagers: Array<TrustManager> = if (!lanAllowed) {
+            defaultTmf.trustManagers
+        } else {
+            val tofuPairingTm = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    throw CertificateException("Client certificate verification is not supported on Android client")
+                }
 
-            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
-                if (systemTm != null) {
-                    try {
-                        systemTm.checkServerTrusted(chain, authType)
-                        systemTrusted = true
-                        return
-                    } catch (e: CertificateException) {
-                        if (!lanAllowed) throw e
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+                    if (systemTm != null) {
+                        try {
+                            systemTm.checkServerTrusted(chain, authType)
+                            systemTrusted = true
+                            return
+                        } catch (_: CertificateException) {
+                            // Private LAN TOFU path continues below after leaf checks
+                        }
                     }
+                    val leaf = chain?.firstOrNull()
+                        ?: throw CertificateException("Empty server certificate chain during LAN pairing")
+                    leaf.checkValidity()
+                    if (!leaf.subjectX500Principal.name.contains("CN=mass-master", ignoreCase = true)) {
+                        throw CertificateException("Unexpected LAN server certificate subject during pairing")
+                    }
+                    capturedLeafCert = leaf
                 }
-                if (lanAllowed && !chain.isNullOrEmpty()) {
-                    capturedLeafCert = chain[0]
-                    return
-                }
-                throw CertificateException("Untrusted server certificate")
-            }
 
-            override fun getAcceptedIssuers(): Array<X509Certificate> =
-                systemTm?.acceptedIssuers ?: emptyArray()
+                override fun getAcceptedIssuers(): Array<X509Certificate> =
+                    systemTm?.acceptedIssuers ?: emptyArray()
+            }
+            arrayOf(tofuPairingTm)
         }
 
-        val defaultVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-        val tofuVerifier = HostnameVerifier { hostname: String?, session: SSLSession? ->
-            if (defaultVerifier.verify(hostname, session)) return@HostnameVerifier true
-            if (!isPrivateLanHost(hostname) || session == null) return@HostnameVerifier false
-            val peerCert = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }.getOrNull()
-                ?: return@HostnameVerifier false
-            peerCert.subjectX500Principal.name.contains("CN=mass-master", ignoreCase = true)
+        val tofuVerifier = if (!lanAllowed) {
+            defaultVerifier
+        } else {
+            HostnameVerifier { hostname: String?, session: SSLSession? ->
+                if (defaultVerifier.verify(hostname, session)) return@HostnameVerifier true
+                if (!isPrivateLanHost(hostname) || session == null) return@HostnameVerifier false
+                val peerCert = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }.getOrNull()
+                    ?: return@HostnameVerifier false
+                peerCert.subjectX500Principal.name.contains("CN=mass-master", ignoreCase = true)
+            }
         }
 
         val sslCtx = SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf<TrustManager>(tofuPairingTm), SecureRandom())
+            init(null, pairingTrustManagers, SecureRandom())
         }
         val conn = (targetUrl.openConnection() as? HttpsURLConnection)
             ?: throw IllegalStateException("Yalnızca HTTPS bağlantıları desteklenir.")

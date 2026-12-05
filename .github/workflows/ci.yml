@@ -99,12 +99,13 @@ jobs:
         with:
           languages: ${{ matrix.language }}
           build-mode: manual
+          config-file: ./.github/codeql/codeql-config.yml
       - name: Build C++ backend for CodeQL
         if: matrix.language == 'cpp'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
-          cmake -S backend -B backend/build-codeql -DCMAKE_BUILD_TYPE=Release
-          cmake --build backend/build-codeql -j"$(nproc)"
+          cmake -S backend -B "${RUNNER_TEMP}/build-codeql" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "${RUNNER_TEMP}/build-codeql" -j"$(nproc)"
       - name: Build Android Kotlin for CodeQL
         if: matrix.language == 'java-kotlin'
         working-directory: android

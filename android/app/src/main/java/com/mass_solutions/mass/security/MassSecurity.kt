@@ -3,6 +3,7 @@ package com.mass_solutions.mass.security
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import com.google.gson.JsonObject
@@ -28,13 +29,16 @@ import java.util.Arrays
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
+import javax.crypto.KeyGenerator
 import javax.crypto.Mac
+import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 object MassKeystoreManager {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "mass_portal_device_ec_p256"
+    private const val BIOMETRIC_KEY_ALIAS = "mass_portal_biometric_gate_aes256"
 
     private fun buildKeySpec(
         attestationChallenge: ByteArray?,
@@ -53,17 +57,12 @@ object MassKeystoreManager {
         ) {
             builder.setAttestationChallenge(attestationChallenge)
         }
-        if (requireUserAuth) {
+        if (requireUserAuth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setUserAuthenticationRequired(true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                builder.setUserAuthenticationParameters(
-                    30,
-                    KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                builder.setUserAuthenticationValidityDurationSeconds(30)
-            }
+            builder.setUserAuthenticationParameters(
+                30,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+            )
         }
         if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             builder.setIsStrongBoxBacked(true)
@@ -188,6 +187,49 @@ object MassKeystoreManager {
             update(canonical.toByteArray(Charsets.UTF_8))
         }
         return Base64.getEncoder().encodeToString(sig.sign())
+    }
+
+    private fun generateBiometricGateKey(): SecretKey {
+        val builder = KeyGenParameterSpec.Builder(
+            BIOMETRIC_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(
+                0,
+                KeyProperties.AUTH_BIOMETRIC_STRONG or KeyProperties.AUTH_DEVICE_CREDENTIAL
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            builder.setUserAuthenticationValidityDurationSeconds(-1)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            builder.setInvalidatedByBiometricEnrollment(true)
+        }
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        keyGen.init(builder.build())
+        return keyGen.generateKey()
+    }
+
+    @Synchronized
+    fun createBiometricGateCipher(): Cipher {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        var key = (ks.getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey) ?: generateBiometricGateKey()
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        return try {
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            runCatching { ks.deleteEntry(BIOMETRIC_KEY_ALIAS) }
+            key = generateBiometricGateKey()
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher
+        }
     }
 }
 

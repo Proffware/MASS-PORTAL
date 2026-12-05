@@ -15,6 +15,7 @@ import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
+import java.security.SecureRandom
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -139,12 +140,37 @@ fun MassPortalApp() {
                 executor
             ) { _, _ -> onDenied(if (tr) "Biyometrik doğrulama iptal edildi" else "Biometric verification cancelled") }
         }
+        val cipher = runCatching { MassKeystoreManager.createBiometricGateCipher() }.getOrNull()
+        if (cipher == null) {
+            onDenied(
+                if (tr) "Donanım destekli biyometrik anahtar başlatılamadı"
+                else "Hardware-backed biometric key could not be initialized"
+            )
+            return
+        }
+        val challenge = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val cryptoObject = BiometricPrompt.CryptoObject(cipher)
         val prompt = builder.build()
         prompt.authenticate(
+            cryptoObject,
             CancellationSignal(),
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                    val unlockedCipher = result?.cryptoObject?.cipher
+                    if (unlockedCipher == null) {
+                        onDenied(if (tr) "Kriptografik doğrulama nesnesi eksik" else "Missing cryptographic authentication object")
+                        return
+                    }
+                    val sealed = try {
+                        unlockedCipher.doFinal(challenge)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (sealed == null || sealed.isEmpty()) {
+                        onDenied(if (tr) "Kriptografik doğrulama başarısız" else "Cryptographic verification failed")
+                        return
+                    }
                     onAuthorized()
                 }
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {

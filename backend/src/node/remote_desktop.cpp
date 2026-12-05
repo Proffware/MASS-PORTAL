@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -24,7 +25,9 @@
 #include <thread>
 
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -34,14 +37,109 @@ namespace mass::node {
 namespace {
 
 bool command_exists(const std::string& bin) {
+    if (bin.empty()) return false;
 #ifdef _WIN32
-    const std::string cmd = "where " + bin + " >NUL 2>&1";
-    return std::system(cmd.c_str()) == 0;
+    char buf[MAX_PATH];
+    return SearchPathA(nullptr, bin.c_str(), ".exe", MAX_PATH, buf, nullptr) != 0;
 #else
-    const std::string cmd = "command -v " + bin + " >/dev/null 2>&1";
-    return std::system(cmd.c_str()) == 0;
+    if (bin.find('/') != std::string::npos) {
+        return access(bin.c_str(), X_OK) == 0;
+    }
+    const char* path_env = std::getenv("PATH");
+    if (!path_env || !path_env[0]) path_env = "/usr/local/bin:/usr/bin:/bin";
+    std::stringstream ss(path_env);
+    std::string dir;
+    while (std::getline(ss, dir, ':')) {
+        if (dir.empty()) dir = ".";
+        const std::string full = dir + "/" + bin;
+        if (access(full.c_str(), X_OK) == 0) return true;
+    }
+    return false;
 #endif
 }
+
+#ifdef _WIN32
+bool run_win_quiet(const std::string& cmd_line_str) {
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE hNul = CreateFileA(
+        "NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    if (hNul != INVALID_HANDLE_VALUE) {
+        si.hStdInput = hNul;
+        si.hStdOutput = hNul;
+        si.hStdError = hNul;
+    }
+
+    PROCESS_INFORMATION pi{};
+    std::string mutable_cmd = cmd_line_str;
+    const BOOL ok = CreateProcessA(
+        nullptr,
+        mutable_cmd.data(),
+        nullptr,
+        nullptr,
+        hNul != INVALID_HANDLE_VALUE ? TRUE : FALSE,
+        CREATE_NO_WINDOW,
+        nullptr,
+        nullptr,
+        &si,
+        &pi);
+    if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+    if (!ok) return false;
+
+    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD exit_code = 1;
+    const BOOL got_code = GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return got_code && exit_code == 0;
+}
+#else
+bool run_exec_quiet(const std::vector<std::string>& args) {
+    if (args.empty()) return false;
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& s : args) argv.push_back(const_cast<char*>(s.c_str()));
+    argv.push_back(nullptr);
+
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+    if (pid < 0) return false;
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return false;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+std::string sanitize_x11_display(const char* raw) {
+    if (!raw || !raw[0]) return ":0.0";
+    std::string s(raw);
+    if (s.size() > 64 || s[0] == '-') return ":0.0";
+    const bool valid = std::all_of(s.begin(), s.end(), [](unsigned char ch) {
+        return std::isalnum(ch) || ch == ':' || ch == '.' || ch == '_' || ch == '-' || ch == '/';
+    });
+    if (!valid || s.find(':') == std::string::npos) return ":0.0";
+    return s;
+}
+#endif
 
 std::string detect_hw_h264_encoder() {
     static const std::string cached = []() -> std::string {
@@ -50,13 +148,16 @@ std::string detect_hw_h264_encoder() {
 #ifdef _WIN32
             const std::string cmd =
                 std::string("ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=black:s=320x240:d=0.04 "
-                            "-frames:v 1 -pix_fmt yuv420p -c:v ") + enc_name + " -f null - >NUL 2>&1";
+                            "-frames:v 1 -pix_fmt yuv420p -c:v ") + enc_name + " -f null -";
+            return run_win_quiet(cmd);
 #else
-            const std::string cmd =
-                std::string("ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=black:s=320x240:d=0.04 "
-                            "-frames:v 1 -pix_fmt yuv420p -c:v ") + enc_name + " -f null - >/dev/null 2>&1";
+            return run_exec_quiet({
+                "ffmpeg", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.04",
+                "-frames:v", "1", "-pix_fmt", "yuv420p",
+                "-c:v", enc_name, "-f", "null", "-"
+            });
 #endif
-            return std::system(cmd.c_str()) == 0;
         };
         for (const char* cand : {"h264_nvenc", "h264_amf", "h264_qsv"}) {
             if (probe_enc(cand)) return cand;
@@ -216,45 +317,64 @@ bool is_wayland_session() {
     return wl;
 }
 
-std::string run_capture_stdout(const std::string& cmd) {
-    FILE* pipe = popen(cmd.c_str(), "r");
-    if (!pipe) return {};
+std::string run_capture_stdout(const std::vector<std::string>& args) {
+    if (args.empty()) return {};
+    int pipefd[2] = {-1, -1};
+    if (pipe(pipefd) != 0) return {};
+
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& s : args) argv.push_back(const_cast<char*>(s.c_str()));
+    argv.push_back(nullptr);
+
+    const pid_t pid = fork();
+    if (pid == 0) {
+        dup2(pipefd[1], STDOUT_FILENO);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        const int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO) close(devnull);
+        }
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+    if (pid < 0) {
+        close(pipefd[0]);
+        return {};
+    }
+
     std::string out;
     std::array<char, 512> buf{};
-    while (fgets(buf.data(), static_cast<int>(buf.size()), pipe) != nullptr) {
-        out += buf.data();
+    while (true) {
+        const ssize_t n = read(pipefd[0], buf.data(), buf.size());
+        if (n <= 0) break;
+        out.append(buf.data(), static_cast<std::size_t>(n));
     }
-    pclose(pipe);
+    close(pipefd[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) break;
+    }
     return out;
 }
 
-std::string shell_single_quote(const std::string& s) {
-    std::string out = "'";
-    for (char c : s) {
-        if (c == '\'') out += "'\\''";
-        else out.push_back(c);
-    }
-    out += "'";
-    return out;
-}
-
-// Persistent `xdotool -` stdin pipe avoids per-event process spawn overhead.
+// Persistent `xdotool -` stdin pipe avoids per-event process spawn overhead without invoking a shell.
 class PersistentXdotool {
 public:
     bool send_line(const std::string& line) {
         std::lock_guard<std::mutex> lock(mu_);
-        if (!pipe_) {
-            pipe_ = popen("xdotool - >/dev/null 2>&1", "w");
-            if (!pipe_) return false;
-            setvbuf(pipe_, nullptr, _IONBF, 0);
-        }
+        if (!pipe_ && !start_locked()) return false;
         const std::string payload = line + "\n";
         if (fwrite(payload.data(), 1, payload.size(), pipe_) != payload.size() ||
             fflush(pipe_) != 0) {
-            pclose(pipe_);
-            pipe_ = popen("xdotool - >/dev/null 2>&1", "w");
-            if (!pipe_) return false;
-            setvbuf(pipe_, nullptr, _IONBF, 0);
+            stop_locked();
+            if (!start_locked()) return false;
             return fwrite(payload.data(), 1, payload.size(), pipe_) == payload.size() &&
                    fflush(pipe_) == 0;
         }
@@ -262,12 +382,64 @@ public:
     }
 
     ~PersistentXdotool() {
-        if (pipe_) pclose(pipe_);
+        stop_locked();
     }
 
 private:
+    bool start_locked() {
+        int pipefd[2] = {-1, -1};
+        if (pipe(pipefd) != 0) return false;
+        const pid_t pid = fork();
+        if (pid == 0) {
+            dup2(pipefd[0], STDIN_FILENO);
+            close(pipefd[0]);
+            close(pipefd[1]);
+            const int devnull = open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                dup2(devnull, STDOUT_FILENO);
+                dup2(devnull, STDERR_FILENO);
+                if (devnull > STDERR_FILENO) close(devnull);
+            }
+            char arg0[] = "xdotool";
+            char arg1[] = "-";
+            char* argv[] = {arg0, arg1, nullptr};
+            execvp("xdotool", argv);
+            _exit(127);
+        }
+        close(pipefd[0]);
+        if (pid < 0) {
+            close(pipefd[1]);
+            return false;
+        }
+        FILE* f = fdopen(pipefd[1], "w");
+        if (!f) {
+            close(pipefd[1]);
+            kill(pid, SIGTERM);
+            int status = 0;
+            waitpid(pid, &status, 0);
+            return false;
+        }
+        setvbuf(f, nullptr, _IONBF, 0);
+        pipe_ = f;
+        pid_ = pid;
+        return true;
+    }
+
+    void stop_locked() {
+        if (pipe_) {
+            fclose(pipe_);
+            pipe_ = nullptr;
+        }
+        if (pid_ > 0) {
+            int status = 0;
+            waitpid(pid_, &status, 0);
+            pid_ = -1;
+        }
+    }
+
     std::mutex mu_;
     FILE* pipe_ = nullptr;
+    pid_t pid_ = -1;
 };
 
 PersistentXdotool& xdotool_pipe() {
@@ -337,7 +509,7 @@ std::vector<MonitorInfo> list_monitors() {
         out.push_back(MonitorInfo{0, "Display 1 (Primary)", 0, 0, w > 0 ? w : 1920, h > 0 ? h : 1080, true});
     }
 #else
-    const std::string xr = run_capture_stdout("xrandr --current 2>/dev/null");
+    const std::string xr = run_capture_stdout({"xrandr", "--current"});
     std::istringstream iss(xr);
     std::string line;
     static const std::regex geom_re(R"((\S+)\s+connected\s+.*?(\d{3,5})x(\d{3,5})\+(-?\d+)\+(-?\d+))");
@@ -400,20 +572,33 @@ std::pair<int, int> detect_screen_resolution() {
     last_check = now;
     return cached;
 #else
-    const std::string xrandr_out = run_capture_stdout("xrandr --current 2>/dev/null | grep '\\*'");
+    const std::string xrandr_out = run_capture_stdout({"xrandr", "--current"});
     static const std::regex res_re(R"((\d{3,5})x(\d{3,5}))");
-    std::smatch m;
-    if (std::regex_search(xrandr_out, m, res_re)) {
-        cached = {std::stoi(m[1].str()), std::stoi(m[2].str())};
-        last_check = now;
-        return cached;
+    {
+        std::istringstream iss(xrandr_out);
+        std::string line;
+        std::smatch m;
+        while (std::getline(iss, line)) {
+            if (line.find('*') != std::string::npos && std::regex_search(line, m, res_re)) {
+                cached = {std::stoi(m[1].str()), std::stoi(m[2].str())};
+                last_check = now;
+                return cached;
+            }
+        }
     }
 
-    const std::string wlr_out = run_capture_stdout("wlr-randr 2>/dev/null | grep 'current'");
-    if (std::regex_search(wlr_out, m, res_re)) {
-        cached = {std::stoi(m[1].str()), std::stoi(m[2].str())};
-        last_check = now;
-        return cached;
+    const std::string wlr_out = run_capture_stdout({"wlr-randr"});
+    {
+        std::istringstream iss(wlr_out);
+        std::string line;
+        std::smatch m;
+        while (std::getline(iss, line)) {
+            if (line.find("current") != std::string::npos && std::regex_search(line, m, res_re)) {
+                cached = {std::stoi(m[1].str()), std::stoi(m[2].str())};
+                last_check = now;
+                return cached;
+            }
+        }
     }
 
     cached = {1920, 1080};
@@ -604,25 +789,29 @@ DesktopFrame capture_desktop_jpeg(int quality, int monitor_index) {
     std::error_code ec;
     std::filesystem::remove(tmp_path, ec);
 
-    std::string cmd;
+    std::vector<std::string> capture_args;
     if (is_wayland_session() && command_exists("grim")) {
-        cmd = "grim -t jpeg -q " + std::to_string(q) + " " + shell_single_quote(tmp_path.string()) + " 2>/dev/null";
+        capture_args = {"grim", "-t", "jpeg", "-q", std::to_string(q), tmp_path.string()};
     } else if (command_exists("ffmpeg")) {
-        const char* disp = std::getenv("DISPLAY");
-        const std::string display = (disp && disp[0]) ? std::string(disp) : ":0.0";
+        const std::string display = sanitize_x11_display(std::getenv("DISPLAY"));
         const int qv = std::clamp(31 - (q * 29 / 100), 2, 31);
-        cmd = "ffmpeg -y -loglevel quiet -f x11grab -video_size " + std::to_string(w) + "x" + std::to_string(h) +
-              " -i " + display + "+" + std::to_string(mon.x) + "," + std::to_string(mon.y) +
-              " -frames:v 1 -q:v " + std::to_string(qv) + " " +
-              shell_single_quote(tmp_path.string()) + " 2>/dev/null";
+        capture_args = {
+            "ffmpeg", "-y", "-loglevel", "quiet",
+            "-f", "x11grab",
+            "-video_size", std::to_string(w) + "x" + std::to_string(h),
+            "-i", display + "+" + std::to_string(mon.x) + "," + std::to_string(mon.y),
+            "-frames:v", "1",
+            "-q:v", std::to_string(qv),
+            tmp_path.string()
+        };
     } else if (command_exists("scrot")) {
-        cmd = "scrot -q " + std::to_string(q) + " -o " + shell_single_quote(tmp_path.string()) + " 2>/dev/null";
+        capture_args = {"scrot", "-q", std::to_string(q), "-o", tmp_path.string()};
     } else {
         frame.error = "No supported screen capture tool found (install ffmpeg, grim, or scrot)";
         return frame;
     }
 
-    if (std::system(cmd.c_str()) != 0 || !std::filesystem::exists(tmp_path, ec)) {
+    if (!run_exec_quiet(capture_args) || !std::filesystem::exists(tmp_path, ec)) {
         frame.error = "Screen capture command failed (check DISPLAY / WAYLAND_DISPLAY)";
         return frame;
     }
@@ -727,8 +916,7 @@ void stream_desktop_h264(
 #else
     if (is_wayland_session() || !command_exists("ffmpeg")) return;
 
-    const char* disp = std::getenv("DISPLAY");
-    const std::string display_base = (disp && disp[0]) ? std::string(disp) : ":0.0";
+    const std::string display_base = sanitize_x11_display(std::getenv("DISPLAY"));
     const std::string display = display_base + "+" + std::to_string(mon.x) + "," + std::to_string(mon.y);
     const std::string size_arg = std::to_string(w) + "x" + std::to_string(h);
     const std::string fps_arg = std::to_string(target_fps);
@@ -884,8 +1072,7 @@ void stream_desktop_mjpeg(
 #else
     // ffmpeg x11grab -> MJPEG pipe:1 with minimal buffering
     if (!is_wayland_session() && command_exists("ffmpeg")) {
-        const char* disp = std::getenv("DISPLAY");
-        const std::string display_base = (disp && disp[0]) ? std::string(disp) : ":0.0";
+        const std::string display_base = sanitize_x11_display(std::getenv("DISPLAY"));
         const std::string display = display_base + "+" + std::to_string(mon.x) + "," + std::to_string(mon.y);
         const std::string size_arg = std::to_string(w) + "x" + std::to_string(h);
         const std::string fps_arg = std::to_string(target_fps);
@@ -1141,10 +1328,8 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
             }
             line = "key " + k;
         } else if (ev.type == "text" && !ev.text.empty()) {
-            // Text typing uses single-shot xdotool to safely handle arbitrary unicode/quotes
-            const std::string cmd =
-                "xdotool type --clearmodifiers --delay 5 -- " + shell_single_quote(ev.text) + " >/dev/null 2>&1";
-            res.ok = (std::system(cmd.c_str()) == 0);
+            // Text typing uses direct execvp xdotool without invoking a shell
+            res.ok = run_exec_quiet({"xdotool", "type", "--clearmodifiers", "--delay", "5", "--", ev.text});
             if (!res.ok) res.error = "xdotool type failed";
             return res;
         } else {
@@ -1157,35 +1342,34 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
         return res;
     }
 
-    // Wayland fallback
+    // Wayland fallback (direct execvp, zero shell invocation)
     if (has_ydotool || has_wtype) {
-        std::string cmd;
         if (ev.type == "text" && !ev.text.empty() && has_wtype) {
             res.backend = "wtype";
-            cmd = "wtype -- " + shell_single_quote(ev.text);
+            res.ok = run_exec_quiet({"wtype", "--", ev.text});
         } else if (has_ydotool) {
             res.backend = "ydotool";
+            const std::string sx = std::to_string(x);
+            const std::string sy = std::to_string(y);
+            auto ydotool_move = [&]() {
+                return run_exec_quiet({"ydotool", "mousemove", "--absolute", "-x", sx, "-y", sy});
+            };
             if (ev.type == "move" || ev.type == "drag_move") {
-                cmd = "ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y);
+                res.ok = ydotool_move();
             } else if (ev.type == "click") {
-                cmd = "ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y) +
-                      " && ydotool click 0xC0";
+                res.ok = ydotool_move() && run_exec_quiet({"ydotool", "click", "0xC0"});
             } else if (ev.type == "double_click") {
-                cmd = "ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y) +
-                      " && ydotool click --repeat 2 0xC0";
+                res.ok = ydotool_move() && run_exec_quiet({"ydotool", "click", "--repeat", "2", "0xC0"});
             } else if (ev.type == "right_click") {
-                cmd = "ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y) +
-                      " && ydotool click 0xC1";
+                res.ok = ydotool_move() && run_exec_quiet({"ydotool", "click", "0xC1"});
             } else if (ev.type == "drag_start") {
-                cmd = "ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y) +
-                      " && ydotool click 0x40";
+                res.ok = ydotool_move() && run_exec_quiet({"ydotool", "click", "0x40"});
             } else if (ev.type == "drag_end") {
-                cmd = "ydotool mousemove --absolute -x " + std::to_string(x) + " -y " + std::to_string(y) +
-                      " && ydotool click 0x80";
+                res.ok = ydotool_move() && run_exec_quiet({"ydotool", "click", "0x80"});
             } else if (ev.type == "scroll") {
-                cmd = "ydotool mousemove -w -- 0 " + std::to_string(ev.delta_y);
+                res.ok = run_exec_quiet({"ydotool", "mousemove", "-w", "--", "0", std::to_string(ev.delta_y)});
             } else if (ev.type == "text" && !ev.text.empty()) {
-                cmd = "ydotool type -- " + shell_single_quote(ev.text);
+                res.ok = run_exec_quiet({"ydotool", "type", "--", ev.text});
             } else {
                 res.error = "Unsupported ydotool input event type: " + ev.type;
                 return res;
@@ -1194,8 +1378,6 @@ DesktopInputResult inject_desktop_input(const DesktopInputEvent& ev) {
             res.error = "Wayland input requires ydotool or wtype";
             return res;
         }
-        cmd += " >/dev/null 2>&1";
-        res.ok = (std::system(cmd.c_str()) == 0);
         if (!res.ok) res.error = "Input injection command exited with non-zero status";
         return res;
     }

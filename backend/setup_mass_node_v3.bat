@@ -11,7 +11,7 @@ REM ============================================================================
 
 set "ROOT_DIR=%~dp0"
 if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
-set "MASS_VER=5.2.0"
+set "MASS_VER=5.3.0"
 if exist "%ROOT_DIR%\VERSION" set /p MASS_VER=<"%ROOT_DIR%\VERSION"
 if not exist "%ROOT_DIR%\VERSION" if exist "%ROOT_DIR%\mass-backend\VERSION" set /p MASS_VER=<"%ROOT_DIR%\mass-backend\VERSION"
 if not exist "%ROOT_DIR%\VERSION" if exist "%ROOT_DIR%\..\VERSION" set /p MASS_VER=<"%ROOT_DIR%\..\VERSION"
@@ -46,15 +46,30 @@ echo              MASS Backend V%MASS_VER% [NODE - Windows]
 echo   ============================================================
 echo.
 
-if not exist "%ROOT_DIR%\CMakeLists.txt" if exist "%ROOT_DIR%\mass-backend\CMakeLists.txt" set "ROOT_DIR=%ROOT_DIR%\mass-backend"
-if not exist "%ROOT_DIR%\CMakeLists.txt" if exist "%ROOT_DIR%\..\CMakeLists.txt" (
-    pushd "%ROOT_DIR%\.." >nul
-    set "ROOT_DIR=!CD!"
-    popd >nul
+set "_HAS_ROOT=0"
+if exist "%ROOT_DIR%\CMakeLists.txt" set "_HAS_ROOT=1"
+if exist "%ROOT_DIR%\build\Release\mass_node.exe" set "_HAS_ROOT=1"
+if exist "%ROOT_DIR%\build\mass_node.exe" set "_HAS_ROOT=1"
+if "%_HAS_ROOT%"=="0" (
+    if exist "%ROOT_DIR%\mass-backend\CMakeLists.txt" (set "ROOT_DIR=%ROOT_DIR%\mass-backend" & set "_HAS_ROOT=1")
+    if exist "%ROOT_DIR%\mass-backend\build\Release\mass_node.exe" (set "ROOT_DIR=%ROOT_DIR%\mass-backend" & set "_HAS_ROOT=1")
+)
+if "%_HAS_ROOT%"=="0" (
+    if exist "%ROOT_DIR%\..\CMakeLists.txt" (
+        pushd "%ROOT_DIR%\.." >nul
+        set "ROOT_DIR=!CD!"
+        popd >nul
+        set "_HAS_ROOT=1"
+    ) else if exist "%ROOT_DIR%\..\build\Release\mass_node.exe" (
+        pushd "%ROOT_DIR%\.." >nul
+        set "ROOT_DIR=!CD!"
+        popd >nul
+        set "_HAS_ROOT=1"
+    )
 )
 
-if not exist "%ROOT_DIR%\CMakeLists.txt" (
-    echo   [X] CMakeLists.txt bulunamadi.
+if "%_HAS_ROOT%"=="0" (
+    echo   [X] CMakeLists.txt veya hazir build\Release\mass_node.exe bulunamadi.
     set "EXIT_CODE=1"
     goto finish
 )

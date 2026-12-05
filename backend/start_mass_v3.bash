@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MASS_VER="5.2.0"
+MASS_VER="5.3.0"
 for _vf in "${SCRIPT_DIR}/VERSION" "${SCRIPT_DIR}/mass-backend/VERSION"; do
     if [[ -f "${_vf}" ]]; then
         _v="$(tr -d ' \t\r\n' < "${_vf}" 2>/dev/null || true)"
@@ -93,14 +93,16 @@ PROJECT_DIR=""
 for candidate in \
     "${SCRIPT_DIR}" \
     "${SCRIPT_DIR}/mass-backend" \
+    "${HOME}/mass-portal/backend" \
+    "/opt/mass-portal/backend" \
     "/home/${USER}/MASSPORTAL/backend" \
     "/home/${USER}/Masaüstü/MASSPORTAL/backend"; do
-    if [[ -f "${candidate}/CMakeLists.txt" ]]; then
+    if [[ -f "${candidate}/CMakeLists.txt" || -x "${candidate}/build/mass_master" ]]; then
         PROJECT_DIR="${candidate}"
         break
     fi
 done
-[[ -n "${PROJECT_DIR}" ]] || fail "MASS proje klasörü (CMakeLists.txt) bulunamadı."
+[[ -n "${PROJECT_DIR}" ]] || fail "MASS proje klasörü (CMakeLists.txt veya build/mass_master) bulunamadı."
 if [[ -f "${PROJECT_DIR}/VERSION" ]]; then
     _pv="$(tr -d ' \t\r\n' < "${PROJECT_DIR}/VERSION" 2>/dev/null || true)"
     [[ -n "${_pv}" ]] && MASS_VER="${_pv}"

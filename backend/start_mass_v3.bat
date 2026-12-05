@@ -10,7 +10,7 @@ REM ============================================================================
 
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
-set "MASS_VER=5.2.0"
+set "MASS_VER=5.3.0"
 if exist "%SCRIPT_DIR%\VERSION" set /p MASS_VER=<"%SCRIPT_DIR%\VERSION"
 if exist "%SCRIPT_DIR%\mass-backend\VERSION" if not exist "%SCRIPT_DIR%\VERSION" set /p MASS_VER=<"%SCRIPT_DIR%\mass-backend\VERSION"
 
@@ -59,14 +59,18 @@ set "PROJECT_DIR="
 for %%C in (
     "%SCRIPT_DIR%"
     "%SCRIPT_DIR%\mass-backend"
+    "C:\MASS-Portal\backend"
+    "%LOCALAPPDATA%\MASS-Portal\backend"
     "%USERPROFILE%\OneDrive\Masaüstü\MASSPORTAL\backend"
     "%USERPROFILE%\Desktop\MASSPORTAL\backend"
 ) do (
     if "!PROJECT_DIR!"=="" if exist "%%~C\CMakeLists.txt" set "PROJECT_DIR=%%~fC"
+    if "!PROJECT_DIR!"=="" if exist "%%~C\build\Release\mass_master.exe" set "PROJECT_DIR=%%~fC"
+    if "!PROJECT_DIR!"=="" if exist "%%~C\build\mass_master.exe" set "PROJECT_DIR=%%~fC"
 )
 
 if "%PROJECT_DIR%"=="" (
-    echo   [X] MASS proje klasoru [CMakeLists.txt] bulunamadi.
+    echo   [X] MASS proje klasoru [CMakeLists.txt veya build\Release\mass_master.exe] bulunamadi.
     set "EXIT_CODE=1"
     goto finish
 )
@@ -145,7 +149,7 @@ if "%VCPKG_TOOLCHAIN%"=="" if exist "%USERPROFILE%\vcpkg\scripts\buildsystems\vc
 
 set "VS_GEN="
 set "CMAKE_CMD=cmake"
-for /f "usebackq tokens=1,2 delims=|" %%A in (`powershell -NoProfile -Command "$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'; if (Test-Path $vswhere) { $ver = & $vswhere -latest -property installationVersion 2>$null; $inst = & $vswhere -latest -property installationPath 2>$null; $gen = if ($ver -match '^18\.') { 'Visual Studio 18 2026' } elseif ($ver -match '^17\.') { 'Visual Studio 17 2022' } elseif ($ver -match '^16\.') { 'Visual Studio 16 2019' } else { '' }; $vscm = if ($inst) { Join-Path $inst 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' } else { '' }; if (-not (Test-Path $vscm)) { $vscm = 'cmake' }; Write-Output ($gen + '|' + $vscm) }"`) do (
+for /f "usebackq tokens=1,2 delims=|" %%A in (`powershell -NoProfile -Command "$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'; $gen = ''; $vscm = ''; if (Test-Path $vswhere) { $ver = & $vswhere -latest -property installationVersion 2>$null; $inst = & $vswhere -latest -property installationPath 2>$null; $gen = if ($ver -match '^18\.') { 'Visual Studio 18 2026' } elseif ($ver -match '^17\.') { 'Visual Studio 17 2022' } elseif ($ver -match '^16\.') { 'Visual Studio 16 2019' } else { '' }; if ($inst) { $cand = Join-Path $inst 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'; if (Test-Path $cand) { $vscm = $cand } } }; $pathCm = (Get-Command cmake -ErrorAction SilentlyContinue).Source; $pick = if ($vscm) { $vscm } elseif ($pathCm) { $pathCm } else { 'cmake' }; if ($vscm -and $pathCm) { $gv = { param($p) $m = [regex]::Match(((& $p --version 2>$null | Select-Object -First 1) -as [string]), '(\d+\.\d+\.\d+)'); if ($m.Success) { [version]$m.Groups[1].Value } else { [version]'0.0.0' } }; if ((& $gv $pathCm) -gt (& $gv $vscm)) { $pick = $pathCm } }; Write-Output ($gen + '|' + $pick)"`) do (
     set "VS_GEN=%%A"
     set "CMAKE_CMD=%%B"
 )
@@ -229,7 +233,9 @@ netsh advfirewall firewall add rule name="MASS Master mTLS 8444" dir=in action=a
 netsh advfirewall firewall add rule name="MASS Node mTLS 8445" dir=in action=allow protocol=TCP localport=8445 profile=any >nul 2>&1
 
 set "OPENSSL_BIN="
-where openssl.exe >nul 2>&1 && set "OPENSSL_BIN=openssl.exe"
+if exist "%PROJECT_DIR%\build\Release\openssl.exe" set "OPENSSL_BIN=%PROJECT_DIR%\build\Release\openssl.exe"
+if "%OPENSSL_BIN%"=="" if exist "%PROJECT_DIR%\bin\openssl.exe" set "OPENSSL_BIN=%PROJECT_DIR%\bin\openssl.exe"
+if "%OPENSSL_BIN%"=="" where openssl.exe >nul 2>&1 && set "OPENSSL_BIN=openssl.exe"
 if "%OPENSSL_BIN%"=="" if exist "C:\Program Files\Git\usr\bin\openssl.exe" set "OPENSSL_BIN=C:\Program Files\Git\usr\bin\openssl.exe"
 if "%OPENSSL_BIN%"=="" if exist "C:\Program Files\OpenSSL-Win64\bin\openssl.exe" set "OPENSSL_BIN=C:\Program Files\OpenSSL-Win64\bin\openssl.exe"
 if "%OPENSSL_BIN%"=="" if exist "%USERPROFILE%\vcpkg\installed\x64-windows\tools\openssl\openssl.exe" set "OPENSSL_BIN=%USERPROFILE%\vcpkg\installed\x64-windows\tools\openssl\openssl.exe"

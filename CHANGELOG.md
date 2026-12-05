@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.3.0] - 2026-12-05
+
+### All-in-One EUS Installer, Auto-Download & Release Automation
+- **Unified Single-File EUS (`MASS_EUS_v5.3.0.{bat,sh}`):** Upgraded EUS from an existing-install updater into a complete all-in-one installer, updater, and control menu supporting both fresh installs (`C:\MASS-Portal\backend` / `~/mass-portal/backend`) and in-place upgrades (`v2.9–v5.2`).
+- **Prebuilt Binary & APK Auto-Download with SHA-256 Verification:** Automatically downloads OS/arch-matched prebuilt runtime packages (`mass-backend-windows-x64.zip`, `mass-backend-linux-x64.tar.gz`, `mass-backend-linux-arm64.tar.gz`) and the Android APK (`--download-apk`, with optional USB `adb install -r`) over HTTPS (TLS 1.2+), strictly checks `SHA256SUMS.txt`, blocks archive path traversal, ensures lightweight runtime deps (`libssl3`/`libsqlite3-0`/`openssl` or `Microsoft.VCRedist.2015+.x64`), and preserves all user secrets/state (`certs/`, `license.mass`, `mass_state.db*`, `*.keystore`).
+- **Complete Offline Source Fallback:** Embedded the remaining backend source files (`license.{hpp,cpp}`, `machine_id.{hpp,cpp}`, `raii.hpp`, `discovery.cpp`, `test_license.cpp`, `test_replay_auth.cpp`, `.gitignore`) so EUS automatically falls back to a full local CMake compile when offline, on older `glibc`, or via `--from-source` / `--offline`.
+- **Interactive Menu & Management Flags:** Added `--install`, `--from-source`, `--download-apk`, `--self-update`, `--pair-code`, `--issue-cert`, `--status`, `--stop`, `--install-service`, and `--release-tag` alongside binary-inclusive `--rollback`.
+- **Prebuilt-Aware Launchers:** Updated `start_mass_v3.{bat,bash}`, `setup_mass_node_v3.{bat,bash}`, and `scripts/mass_server.sh` to work without `CMakeLists.txt`, use the bundled Windows `openssl.exe`, and prefer newer `PATH` `cmake` over older bundled VS CMake.
+- **Automated GitHub Releases (`.github/workflows/release.yml`):** Tag pushes (`EUS-*`, `EUS_*`, `v*.*.*`) and manual `workflow_dispatch` automatically test, compile, checksum, and publish Windows x64 (with bundled `openssl.exe`), Linux x64 (`ubuntu-22.04` / `glibc 2.35+`), Linux ARM64 (`debian:bookworm`), Android APK (signed release when keystore secrets exist, else installable debug APK), `MASS_EUS_v<VER>.{bat,sh}`, evergreen `MASS_EUS.{bat,sh}`, `SHA256SUMS.txt`, and `latest.json`.
+- **Android Pairing TLS Diagnostics & Reset:** `ResetLocalPairing` clears pinned `caCertPem`, `usingRemoteRoute`, and cached SSL/E2E state; Settings displays active target route (`[LAN]`/`[REMOTE]`), pinned CA SHA-256 fingerprint, one-tap **Clear CA**, and actionable TLS pairing errors.
+
 ## [5.2.0] - 2026-12-05
 
 > **Upgrade recommended for `v5.1.0` and earlier:** Closes Linux remote-desktop command injection (`cpp/command-line-injection`), custom `TrustManager` (`java/insecure-trustmanager`), and unbacked biometric callback (`java/android/insecure-local-authentication`) findings.

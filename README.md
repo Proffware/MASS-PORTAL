@@ -1,10 +1,10 @@
-# MASS Portal (`v5.2.0`)
+# MASS Portal (`v5.3.0`)
 
 MASS Portal is a self-hosted remote management and monitoring stack built for people who want direct control over their own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a Jetpack Compose Android app, providing live telemetry, a persistent remote shell, remote desktop streaming, SHA-256 verified file transfers, and an optional local LLM assistant (**SI**) backed by Ollama.
 
 > **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
 >
-> **Upgrade Recommended (`v5.1.0` and earlier):** If you are running `v5.1.0` or older, upgrading to `v5.2.0` is recommended. This release closes four CodeQL findings—including a Linux remote-desktop OS command injection (`cpp/command-line-injection` in `remote_desktop.cpp`), replaces the custom TLS `X509TrustManager` wrapper with a standard JCA `TrustManagerFactory` (`java/insecure-trustmanager`), and binds Android `BiometricPrompt` confirmations to a hardware-backed `AndroidKeyStore` `CryptoObject` (`java/android/insecure-local-authentication`). See [EUS_v5.2.0_README.md](EUS_v5.2.0_README.md) or run the updater with `--readme`.
+> **Upgrade Recommended (`v5.1.0` and earlier):** If you are running `v5.1.0` or older, upgrading to `v5.3.0` is recommended. Since `v5.2.0`, all four CodeQL findings are fixed (zero-shell remote desktop in `remote_desktop.cpp`, standard JCA `TrustManagerFactory`, and `AndroidKeyStore` `BiometricPrompt.CryptoObject`). `v5.3.0` adds one-file fresh install + upgrade inside **EUS** with automatic SHA-256 verified prebuilt binary/APK download and automated GitHub Releases. See [EUS_v5.3.0_README.md](EUS_v5.3.0_README.md) or run EUS with `--readme`.
 
 ## How It Fits Together
 
@@ -13,7 +13,7 @@ A typical setup runs one **Master** host on your network and one or more **Node*
 - `backend/` — Core C++20 libraries and binaries: the Master coordinator (`:6277` Portal API, `:8444` internal mTLS), the Node agent (`:8445` mTLS), `mass-cli` for administration and per-node certificate issuance, GoogleTest unit tests, and libFuzzer targets.
 - `android/` — The Android Portal client written in Kotlin and Jetpack Compose. Signing keys stay in Android Keystore (StrongBox/TEE when available), requests are signed with ECDSA P-256, payloads are end-to-end encrypted with AES-256-GCM, and remote desktop supports H.264/MJPEG with touch input.
 - `tests/e2e/` — Isolated Python end-to-end and security regression suites.
-- `eus/` — Easy Update Scripts (`MASS_EUS_v5.2.0.sh` / `.bat`) for upgrading an existing v2.9–v5.1 setup in place without touching your keys, database, or certificates. See [EUS_v5.2.0_README.md](EUS_v5.2.0_README.md) (also embedded inside both EUS scripts via `--readme`) for the full changelog and upgrade guide.
+- `eus/` — All-in-one Easy Update & Setup Scripts (`MASS_EUS_v5.3.0.sh` / `.bat`, published with evergreen `MASS_EUS.sh` / `.bat` links on GitHub Releases) for **both** fresh installs and in-place upgrades (`v2.9–v5.2`) with automatic prebuilt binary download, SHA-256 verification, and offline source-build fallback. See [EUS_v5.3.0_README.md](EUS_v5.3.0_README.md) (also embedded via `--readme`).
 
 ## Ports & Network Layout
 
@@ -78,7 +78,18 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-## Quick Start
+## Quick Start — 1-File Install & Manager (Recommended)
+
+You do **not** need Visual Studio, `vcpkg`, CMake, Android Studio, or a full repo clone. Download the single **EUS** file for your OS from the [latest GitHub Release](https://github.com/Proffware/MASS-PORTAL/releases/latest) — it downloads the prebuilt binaries, verifies their SHA-256 against `SHA256SUMS.txt` (falling back to embedded source compile if offline/incompatible), generates TLS certs and `license.mass`, configures autostart, downloads the Android APK, and opens one interactive control menu:
+
+- **Windows:** Double-click `MASS_EUS.bat` *(or run `MASS_EUS_v5.3.0.bat`)* — installs cleanly to `C:\MASS-Portal\backend` by default.
+- **Linux / Raspberry Pi:**
+  ```bash
+  chmod +x MASS_EUS.sh && ./MASS_EUS.sh
+  ```
+  *(Installs cleanly to `~/mass-portal/backend` by default. Verify checksums first with `sha256sum -c SHA256SUMS.txt`.)*
+
+### Manual Start (from a cloned repo)
 
 ### 1. Start the Master (plus local Node)
 
@@ -86,7 +97,7 @@ The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generatio
 
 > *Notes:*
 > - **About `license.mass`:** There is no phone-home, cloud activation, or paid restriction. `license.mass` is a local, offline Ed25519-signed node-quota/machine-ID file self-signed automatically by the bundled `mass_keygen` tool (`vendor_priv.pem` / `vendor_pub.pem`, default `--max-nodes 16`); you can re-sign it with any `--max-nodes` or expiry anytime.
-> - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v5.2.0`, read dynamically from `backend/VERSION`).
+> - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v5.3.0`, read dynamically from `backend/VERSION`).
 
 - **Linux:**
   ```bash

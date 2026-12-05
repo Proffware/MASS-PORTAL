@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 CERTS_DIR="${ROOT_DIR}/certs"
 MASS_VER="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION" 2>/dev/null || true)"
-MASS_VER="${MASS_VER:-5.2.0}"
+MASS_VER="${MASS_VER:-5.3.0}"
 
 NODE_ID="$(hostname 2>/dev/null || echo 'mass-node-01')"
 ROLE="server"

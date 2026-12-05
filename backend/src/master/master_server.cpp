@@ -187,7 +187,7 @@ int MasterServer::run() {
         config_.server_key_path.c_str());
 
 #ifndef MASS_VERSION_TAG
-#define MASS_VERSION_TAG "V5.2.0"
+#define MASS_VERSION_TAG "V5.3.0"
 #endif
 
     if (!portal_svr.is_valid()) {

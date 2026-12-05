@@ -6,11 +6,13 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && -f "${ROOT_DIR}/../CMakeLists.txt" ]]; then
-    ROOT_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
+if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && ! -x "${ROOT_DIR}/build/mass_master" ]]; then
+    if [[ -f "${ROOT_DIR}/../CMakeLists.txt" || -x "${ROOT_DIR}/../build/mass_master" ]]; then
+        ROOT_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
+    fi
 fi
 MASS_VER="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION" 2>/dev/null || true)"
-MASS_VER="${MASS_VER:-5.2.0}"
+MASS_VER="${MASS_VER:-5.3.0}"
 
 BUILD_DIR="${ROOT_DIR}/build"
 BIN_DIR="${ROOT_DIR}/bin"
@@ -32,6 +34,7 @@ NODE_ONLY=0
 CUSTOM_NODE_ID=""
 CUSTOM_ROLE="server"
 SKIP_DEPS=0
+SKIP_BUILD=0
 REGEN_CERTS=0
 ALLOW_UNSAFE_QUICK_TUNNEL=0
 
@@ -51,6 +54,7 @@ while [[ $# -gt 0 ]]; do
         --node-id)          CUSTOM_NODE_ID="$2"; shift 2 ;;
         --role)             CUSTOM_ROLE="$2"; shift 2 ;;
         --skip-deps)        SKIP_DEPS=1; shift ;;
+        --skip-build)       SKIP_BUILD=1; shift ;;
         --regen-certs)      REGEN_CERTS=1; shift ;;
         --help|-h)
             echo "MASS Backend V${MASS_VER} All-In-One ETS (Linux)"
@@ -70,8 +74,23 @@ echo " MASS Backend V${MASS_VER} — All-In-One (LAN + 4G/5G + 0.2ms Touch)"
 echo "============================================================"
 
 # 1. Dependencies
+PREBUILT_READY=0
+if [[ -x "${BUILD_DIR}/mass_master" && -x "${BUILD_DIR}/mass_node" ]] && [[ "${SKIP_BUILD}" -eq 1 || ! -f "${ROOT_DIR}/CMakeLists.txt" ]]; then
+    PREBUILT_READY=1
+fi
 if [[ "${SKIP_DEPS}" -eq 0 ]]; then
-    if command -v apt-get >/dev/null 2>&1; then
+    if [[ "${PREBUILT_READY}" -eq 1 ]]; then
+        if command -v apt-get >/dev/null 2>&1; then
+            echo "[1/7] Checking runtime dependencies via apt..."
+            sudo apt-get install -y -qq openssl ca-certificates curl libssl3 libsqlite3-0 ffmpeg scrot xdotool || true
+        elif command -v dnf >/dev/null 2>&1; then
+            echo "[1/7] Checking runtime dependencies via dnf..."
+            sudo dnf install -y openssl ca-certificates curl openssl-libs sqlite-libs ffmpeg scrot xdotool || true
+        elif command -v pacman >/dev/null 2>&1; then
+            echo "[1/7] Checking runtime dependencies via pacman..."
+            sudo pacman -Sy --noconfirm --needed openssl ca-certificates curl sqlite ffmpeg scrot xdotool || true
+        fi
+    elif command -v apt-get >/dev/null 2>&1; then
         echo "[1/7] Checking dependencies via apt..."
         sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev \
             libsqlite3-dev nlohmann-json3-dev openssl ffmpeg scrot xdotool curl || true
@@ -87,15 +106,18 @@ if [[ "${SKIP_DEPS}" -eq 0 ]]; then
 fi
 
 # 2. Build & Unit Tests
-if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" ]]; then
-    echo "[ERROR] CMakeLists.txt not found in ${ROOT_DIR}."
-    exit 1
+if [[ "${PREBUILT_READY}" -eq 1 ]]; then
+    echo "[2/7] Using prebuilt MASS Backend V${MASS_VER} binaries in ${BUILD_DIR}."
+else
+    if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" ]]; then
+        echo "[ERROR] Neither prebuilt binaries nor CMakeLists.txt found in ${ROOT_DIR}."
+        exit 1
+    fi
+    echo "[2/7] Compiling MASS Backend V${MASS_VER}..."
+    cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "${BUILD_DIR}" -j"$(nproc 2>/dev/null || echo 4)"
+    ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=ignore
 fi
-
-echo "[2/7] Compiling MASS Backend V${MASS_VER}..."
-cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
-cmake --build "${BUILD_DIR}" -j"$(nproc 2>/dev/null || echo 4)"
-ctest --test-dir "${BUILD_DIR}" --output-on-failure
 
 # 3. Collect ALL local IPv4 addresses + Tailscale IP for SAN
 ALL_IPS="$(hostname -I 2>/dev/null || echo '127.0.0.1')"

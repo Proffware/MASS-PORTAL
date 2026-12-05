@@ -215,7 +215,7 @@ int run_node_daemon(const NodeConfig& cfg) {
     // Local mTLS control server (:8445)
     httplib::SSLServer node_svr(cfg.cert_path.c_str(), cfg.key_path.c_str(), cfg.ca_cert_path.c_str());
 #ifndef MASS_VERSION_TAG
-#define MASS_VERSION_TAG "V5.2.0"
+#define MASS_VERSION_TAG "V5.3.0"
 #endif
 
     if (!node_svr.is_valid()) {

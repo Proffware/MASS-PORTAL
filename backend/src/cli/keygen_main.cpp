@@ -10,7 +10,7 @@
 namespace {
 
 #ifndef MASS_VERSION_TAG
-#define MASS_VERSION_TAG "V5.2.0"
+#define MASS_VERSION_TAG "V5.3.0"
 #endif
 
 void print_usage() {

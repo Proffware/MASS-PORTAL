@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MASS_VER="5.2.0"
+MASS_VER="5.3.0"
 for _vf in "${SCRIPT_DIR}/VERSION" "${SCRIPT_DIR}/mass-backend/VERSION" "${SCRIPT_DIR}/../VERSION"; do
     if [[ -f "${_vf}" ]]; then
         _v="$(tr -d ' \t\r\n' < "${_vf}" 2>/dev/null || true)"
@@ -61,10 +61,12 @@ printf "${C_BOLD}                V%s • Cross-Platform (NODE)${C_RST}\n\n" "${M
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${SCRIPT_DIR}"
-if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && -f "${ROOT_DIR}/mass-backend/CMakeLists.txt" ]]; then
-    ROOT_DIR="${ROOT_DIR}/mass-backend"
-elif [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && -f "${ROOT_DIR}/../CMakeLists.txt" ]]; then
-    ROOT_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
+if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && ! -x "${ROOT_DIR}/build/mass_node" ]]; then
+    if [[ -f "${ROOT_DIR}/mass-backend/CMakeLists.txt" || -x "${ROOT_DIR}/mass-backend/build/mass_node" ]]; then
+        ROOT_DIR="${ROOT_DIR}/mass-backend"
+    elif [[ -f "${ROOT_DIR}/../CMakeLists.txt" || -x "${ROOT_DIR}/../build/mass_node" ]]; then
+        ROOT_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
+    fi
 fi
 
 MASTER_IP=""
@@ -132,7 +134,7 @@ fi
 echo ""
 
 [[ -n "${MASTER_IP}" ]] || fail "Master IP belirtilmedi."
-[[ -f "${ROOT_DIR}/CMakeLists.txt" ]] || fail "CMakeLists.txt bulunamadı."
+[[ -f "${ROOT_DIR}/CMakeLists.txt" || -x "${ROOT_DIR}/build/mass_node" ]] || fail "Ne CMakeLists.txt ne de hazır build/mass_node bulundu."
 
 cat > "${ROOT_DIR}/.mass_linux_node_config.sh" <<EOF
 SAVED_N_ID="${NODE_ID}"
@@ -173,16 +175,20 @@ fi
 sudo systemctl stop mass-node >/dev/null 2>&1 || true
 sudo pkill -9 mass_node >/dev/null 2>&1 || true
 
-start_wave "mass_node V${MASS_VER} derleniyor..."
-if cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DMASS_BUILD_TESTS=OFF >>"${LOG_FILE}" 2>&1 && \
-   cmake --build "${BUILD_DIR}" --target mass_node -j"$(nproc 2>/dev/null || echo 4)" >>"${LOG_FILE}" 2>&1; then
-    stop_wave
-    ok "mass_node V${MASS_VER} derlendi"
+if [[ -x "${BUILD_DIR}/mass_node" ]] && [[ "${SKIP_DEPS}" -eq 1 || ! -f "${ROOT_DIR}/CMakeLists.txt" ]]; then
+    ok "Hazır mass_node V${MASS_VER} ikilisi kullanılıyor"
 else
-    stop_wave
-    printf "  ${C_RED}✖ Derleme hatası:${C_RST}\n"
-    tail -n 20 "${LOG_FILE}"
-    exit 1
+    start_wave "mass_node V${MASS_VER} derleniyor..."
+    if cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DMASS_BUILD_TESTS=OFF >>"${LOG_FILE}" 2>&1 && \
+       cmake --build "${BUILD_DIR}" --target mass_node -j"$(nproc 2>/dev/null || echo 4)" >>"${LOG_FILE}" 2>&1; then
+        stop_wave
+        ok "mass_node V${MASS_VER} derlendi"
+    else
+        stop_wave
+        printf "  ${C_RED}✖ Derleme hatası:${C_RST}\n"
+        tail -n 20 "${LOG_FILE}"
+        exit 1
+    fi
 fi
 
 LOCAL_IP="$(ip route get "${MASTER_IP}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"

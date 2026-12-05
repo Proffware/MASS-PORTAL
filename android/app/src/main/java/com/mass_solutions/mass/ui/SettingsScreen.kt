@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.mass_solutions.mass.R
+import com.mass_solutions.mass.security.MassE2eCrypto
 import com.mass_solutions.mass.state.MassIntent
 import com.mass_solutions.mass.state.MassPortalState
 import com.mass_solutions.mass.state.Screen
@@ -340,6 +341,13 @@ fun SettingsScreen(
                 style = PortalTypography.bodyThin,
                 color = if (state.isDevicePaired) PortalPalette.StatusOnline else PortalPalette.TextSecondary
             )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = (if (tr) "Aktif hedef" else "Active target") +
+                    " [${if (state.usingRemoteRoute && state.remoteEndpoint.isNotBlank()) "REMOTE" else "LAN"}]: ${state.effectiveEndpoint}",
+                style = PortalTypography.monoCaption,
+                color = PortalPalette.TextSecondary
+            )
             Spacer(modifier = Modifier.height(10.dp))
 
             Row(
@@ -528,13 +536,42 @@ fun SettingsScreen(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
+            val savedCaFp = remember(state.caCertPem) {
+                if (state.caCertPem.isBlank()) null else MassE2eCrypto.certSha256Fingerprint(state.caCertPem)
+            }
+            Text(
+                text = when {
+                    state.caCertPem.isBlank() ->
+                        if (tr) "Kayıtlı CA: Yok (LAN eşleştirmede otomatik TOFU)" else "Pinned CA: None (auto LAN TOFU on pairing)"
+                    savedCaFp != null ->
+                        (if (tr) "Kayıtlı CA SHA-256: " else "Pinned CA SHA-256: ") + savedCaFp.take(23) + "…"
+                    else ->
+                        if (tr) "Kayıtlı CA: Geçersiz PEM (temizleyin)" else "Pinned CA: Invalid PEM (clear it)"
+                },
+                style = PortalTypography.monoCaption,
+                color = if (state.caCertPem.isNotBlank() && savedCaFp == null) PortalPalette.StatusOffline else PortalPalette.TextSecondary
+            )
             Spacer(modifier = Modifier.height(8.dp))
-            MatteButton(
-                onClick = { onIntent(MassIntent.UpdateCaCertPem(caInput)) },
-                containerColor = PortalPalette.SurfaceElevated,
-                contentColor = PortalPalette.TextPrimary
-            ) {
-                Text(text = if (tr) "CA Sertifikasını Kaydet" else "Save CA PEM", style = PortalTypography.monoMetric)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MatteButton(
+                    onClick = { onIntent(MassIntent.UpdateCaCertPem(caInput)) },
+                    containerColor = PortalPalette.SurfaceElevated,
+                    contentColor = PortalPalette.TextPrimary
+                ) {
+                    Text(text = if (tr) "CA Sertifikasını Kaydet" else "Save CA PEM", style = PortalTypography.monoMetric)
+                }
+                if (state.caCertPem.isNotBlank() || caInput.isNotBlank()) {
+                    MatteButton(
+                        onClick = {
+                            caInput = ""
+                            onIntent(MassIntent.UpdateCaCertPem(""))
+                        },
+                        containerColor = PortalPalette.SurfaceElevated,
+                        contentColor = PortalPalette.StatusOffline
+                    ) {
+                        Text(text = if (tr) "CA'yı Temizle" else "Clear CA", style = PortalTypography.monoMetric)
+                    }
+                }
             }
         }
 

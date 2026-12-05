@@ -96,5 +96,5 @@ Expected hashes (also stored in `eus/SHA256SUMS.txt`):
 
 | File | SHA-256 |
 | :--- | :--- |
-| `eus/MASS_EUS_v5.2.0.sh` | `662c46a040b4179746ab7d7117585c956241ab4553b7be800f223a2f9b97808d` |
-| `eus/MASS_EUS_v5.2.0.bat` | `1c8104d1f1cc90240309c4e2582c3e335884efc0be34de22c13fc2cce6cd7424` |
+| `eus/MASS_EUS_v5.2.0.sh` | `42f36ce55e2b6643ae97d784b492786bf7d5d3359b15dbbf0ed6392bfc8be78a` |
+| `eus/MASS_EUS_v5.2.0.bat` | `e26fbbdaa981c2c89125973e2a8d77b188e25c0b8898c28c93ed71d0d1eecf2c` |

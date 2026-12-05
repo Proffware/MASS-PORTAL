@@ -152,6 +152,17 @@ object MassApiClient {
     @Volatile private var cachedVerifierPem: String? = null
     @Volatile private var cachedVerifier: HostnameVerifier? = null
 
+    fun clearCachedSecurityState() {
+        e2ePubKeys.clear()
+        noncePool.clear()
+        synchronized(sslLock) {
+            cachedSslPem = null
+            cachedSslFactory = null
+            cachedVerifierPem = null
+            cachedVerifier = null
+        }
+    }
+
     private fun isPrivateLanHost(host: String?): Boolean {
         val h = host?.trim()?.removePrefix("[")?.removeSuffix("]")?.lowercase(Locale.ROOT) ?: return false
         if (h == "localhost" || h == "127.0.0.1" || h.startsWith("10.") || h.startsWith("192.168.")) return true
@@ -323,9 +334,21 @@ object MassApiClient {
         jsonBody: String,
         expectedCaFingerprintSha256: String = ""
     ): PairDeviceResponse = withContext(Dispatchers.IO) {
+        val cleanBase = SecurityGuard.normalizeServerAddress(baseUrl).trimEnd('/')
         val trimmedCa = caCertPem.trim()
         if (trimmedCa.isNotEmpty()) {
-            val res = request(baseUrl, "/v1/device/pair", "POST", trimmedCa, jsonBody)
+            val res = try {
+                request(baseUrl, "/v1/device/pair", "POST", trimmedCa, jsonBody)
+            } catch (e: Exception) {
+                if (e is javax.net.ssl.SSLException || e is CertificateException) {
+                    val fpShort = MassE2eCrypto.certSha256Fingerprint(trimmedCa)?.take(23) ?: "invalid-pem"
+                    throw IOException(
+                        "Kayıtlı CA ($fpShort…) sunucuyla uyuşmuyor [$cleanBase]. Ayarlar'dan 'CA'yı Temizle'ye basıp tekrar eşleştirin. (${e.message})",
+                        e
+                    )
+                }
+                throw e
+            }
             if (res.statusCode in 200..299) {
                 runCatching { JSONObject(res.body) }.getOrNull()?.let { obj ->
                     verifyAndCacheBoundE2eKey(baseUrl, trimmedCa, obj)
@@ -334,7 +357,6 @@ object MassApiClient {
             return@withContext PairDeviceResponse(res.statusCode, res.body, trimmedCa)
         }
 
-        val cleanBase = SecurityGuard.normalizeServerAddress(baseUrl).trimEnd('/')
         val targetUrl = URL("$cleanBase/v1/device/pair")
         val lanAllowed = isPrivateLanHost(targetUrl.host)
 
@@ -407,7 +429,17 @@ object MassApiClient {
             conn.setRequestProperty("Content-Type", "application/json")
             conn.setRequestProperty("Connection", "close")
             applyCfAccessHeaders(conn)
-            conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+            try {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+            } catch (e: Exception) {
+                if (!lanAllowed && (e is javax.net.ssl.SSLException || e is CertificateException)) {
+                    throw IOException(
+                        "[$cleanBase] özel LAN IP'si olmadığı için sistem CA doğrulaması kullanıldı ve başarısız oldu (${e.message})",
+                        e
+                    )
+                }
+                throw e
+            }
 
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream

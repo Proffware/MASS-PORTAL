@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.mass_solutions.mass.animations.MassRippleLoader
 import com.mass_solutions.mass.network.ApiResponse
 import com.mass_solutions.mass.network.MassApiClient
+import com.mass_solutions.mass.security.MassE2eCrypto
 import com.mass_solutions.mass.security.MassKeystoreManager
 import com.mass_solutions.mass.security.PortalPrefs
 import com.mass_solutions.mass.security.SecurityGuard
@@ -719,9 +720,21 @@ fun MassPortalApp() {
                 state = state.copy(cfAccessClientId = cleanId, cfAccessClientSecret = cleanSecret)
             }
             is MassIntent.UpdateCaCertPem -> {
-                PortalPrefs.saveCaPem(context, intent.pem.trim())
-                state = state.copy(caCertPem = intent.pem.trim())
-                showToast(if (tr) "CA sertifikası kaydedildi" else "CA certificate saved")
+                val trimmed = intent.pem.trim()
+                if (trimmed.isNotEmpty() && MassE2eCrypto.certSha256Fingerprint(trimmed) == null) {
+                    showToast(if (tr) "Geçersiz X.509 CA PEM sertifikası" else "Invalid X.509 CA PEM certificate")
+                } else {
+                    PortalPrefs.saveCaPem(context, trimmed)
+                    MassApiClient.clearCachedSecurityState()
+                    state = state.copy(caCertPem = trimmed)
+                    showToast(
+                        if (trimmed.isEmpty()) {
+                            if (tr) "CA sertifikası temizlendi (LAN TOFU aktif)" else "CA certificate cleared (LAN TOFU active)"
+                        } else {
+                            if (tr) "CA sertifikası kaydedildi" else "CA certificate saved"
+                        }
+                    )
+                }
             }
             is MassIntent.UpdateMasterMac -> {
                 val trimmed = intent.mac.trim()
@@ -742,8 +755,16 @@ fun MassPortalApp() {
             }
             is MassIntent.ResetLocalPairing -> {
                 PortalPrefs.savePaired(context, false)
-                state = state.copy(isDevicePaired = false, isConnected = false, devices = emptyList())
-                showToast(if (tr) "Yerel eşleştirme sıfırlandı" else "Local pairing reset")
+                PortalPrefs.saveCaPem(context, "")
+                MassApiClient.clearCachedSecurityState()
+                state = state.copy(
+                    isDevicePaired = false,
+                    isConnected = false,
+                    usingRemoteRoute = false,
+                    caCertPem = "",
+                    devices = emptyList()
+                )
+                showToast(if (tr) "Yerel eşleştirme ve kayıtlı CA sıfırlandı" else "Local pairing and pinned CA reset")
             }
 
             is MassIntent.PairDevice -> {

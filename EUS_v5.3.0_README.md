@@ -23,7 +23,7 @@ A copy of this document is embedded directly inside both scripts (`--readme` / `
 ### 2. Automated GitHub Releases Workflow (`.github/workflows/release.yml`)
 - Pushing a release tag (`EUS-*`, `EUS_*`, or `v*.*.*`) or triggering `workflow_dispatch` automatically tests, builds, packages, checksums, and publishes:
   - `mass-backend-windows-x64.zip` (all 4 C++20 binaries + OpenSSL/SQLite DLLs + bundled `openssl.exe` + scripts)
-  - `mass-backend-linux-x64.tar.gz` (built on Ubuntu 22.04 for broad `glibc 2.35+` compatibility)
+  - `mass-backend-linux-x64.tar.gz` (built on Debian Bookworm for `glibc 2.36+` compatibility; older distros automatically fall back to `--from-source`)
   - `mass-backend-linux-arm64.tar.gz` (built on Debian Bookworm for Raspberry Pi OS / ARM64 compatibility)
   - `MASS-Portal-v5.3.0-release.apk` (when signing secrets `MASS_KEYSTORE_B64` are configured) or installable `MASS-Portal-v5.3.0-debug.apk`
   - `MASS_EUS_v5.3.0.{bat,sh}` plus evergreen `MASS_EUS.{bat,sh}` download aliases
@@ -105,5 +105,5 @@ Expected hashes (repository EUS scripts — GitHub Release publishes hashes for 
 
 | File | SHA-256 |
 | :--- | :--- |
-| `eus/MASS_EUS_v5.3.0.sh` | `727220e15375251242a78e13e731aa5b49d6ecd8caa0ee2a0613eaad1e889fd5` |
-| `eus/MASS_EUS_v5.3.0.bat` | `243832362813761bd342260513b5492e19b236e3ece0f7bfa75b4ea75d8828b6` |
+| `eus/MASS_EUS_v5.3.0.sh` | `18206fb23c1c77dfd756aaf934791f5190cb9d79bfe79b5f72ae6c14124e24db` |
+| `eus/MASS_EUS_v5.3.0.bat` | `c7c4f0ee2daf1158d8a5d8db959dd13f4406ee7618456760b821ec13e4c947c3` |

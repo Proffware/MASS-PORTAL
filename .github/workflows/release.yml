@@ -74,19 +74,28 @@ jobs:
           if-no-files-found: error
 
   build-linux-x64:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm-slim
     steps:
-      - uses: actions/checkout@v6
-      - name: Install Linux build dependencies
+      - name: Install container prerequisites
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
-      - name: Configure & build C++20 backend
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates git build-essential cmake pkg-config libssl-dev libsqlite3-dev nlohmann-json3-dev
+      - uses: actions/checkout@v6
+      - name: Configure & build C++20 backend (x64)
         run: |
           cmake -S backend -B backend/build -DCMAKE_BUILD_TYPE=Release
           cmake --build backend/build -j"$(nproc)"
       - name: Run CTest unit suite
-        run: ctest --test-dir backend/build --output-on-failure
+        run: |
+          if ! ctest --test-dir backend/build --output-on-failure > "${RUNNER_TEMP}/ctest.log" 2>&1; then
+            cat "${RUNNER_TEMP}/ctest.log"
+            FAILED_LIST="$(grep -E '^\s*[0-9]+ - ' "${RUNNER_TEMP}/ctest.log" | tr '\n' '; ' || true)"
+            echo "::error::CTest failed on linux-x64: ${FAILED_LIST}"
+            exit 1
+          fi
+          tail -n 5 "${RUNNER_TEMP}/ctest.log"
       - name: Package mass-backend-linux-x64.tar.gz
         run: |
           VER="$(tr -d ' \t\r\n' < backend/VERSION)"
@@ -302,6 +311,8 @@ jobs:
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${REL}"/* --clobber
             gh release edit "${TAG}" --title "${TITLE}" --notes-file "${NOTES}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}"
           else
             gh release create "${TAG}" "${REL}"/* --title "${TITLE}" --notes-file "${NOTES}" --target "${GITHUB_SHA}"
           fi

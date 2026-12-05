@@ -1149,7 +1149,7 @@ A copy of this document is embedded directly inside both scripts (`--readme` / `
 ### 2. Automated GitHub Releases Workflow (`.github/workflows/release.yml`)
 - Pushing a release tag (`EUS-*`, `EUS_*`, or `v*.*.*`) or triggering `workflow_dispatch` automatically tests, builds, packages, checksums, and publishes:
   - `mass-backend-windows-x64.zip` (all 4 C++20 binaries + OpenSSL/SQLite DLLs + bundled `openssl.exe` + scripts)
-  - `mass-backend-linux-x64.tar.gz` (built on Ubuntu 22.04 for broad `glibc 2.35+` compatibility)
+  - `mass-backend-linux-x64.tar.gz` (built on Debian Bookworm for `glibc 2.36+` compatibility; older distros automatically fall back to `--from-source`)
   - `mass-backend-linux-arm64.tar.gz` (built on Debian Bookworm for Raspberry Pi OS / ARM64 compatibility)
   - `MASS-Portal-v5.3.0-release.apk` (when signing secrets `MASS_KEYSTORE_B64` are configured) or installable `MASS-Portal-v5.3.0-debug.apk`
   - `MASS_EUS_v5.3.0.{bat,sh}` plus evergreen `MASS_EUS.{bat,sh}` download aliases

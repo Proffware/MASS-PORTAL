@@ -186,8 +186,12 @@ int MasterServer::run() {
         config_.server_cert_path.c_str(),
         config_.server_key_path.c_str());
 
+#ifndef MASS_VERSION_TAG
+#define MASS_VERSION_TAG "V5.2.0"
+#endif
+
     if (!portal_svr.is_valid()) {
-        std::cerr << "[MASS Master V3] Failed to initialize TLS 1.3 Portal server.\n"
+        std::cerr << "[MASS Master " MASS_VERSION_TAG "] Failed to initialize TLS 1.3 Portal server.\n"
                   << "  cert=" << config_.server_cert_path << " key=" << config_.server_key_path << "\n";
         ERR_print_errors_fp(stderr);
         return 1;
@@ -207,7 +211,7 @@ int MasterServer::run() {
         config_.ca_cert_path.c_str());
 
     if (!node_svr.is_valid()) {
-        std::cerr << "[MASS Master V3] Failed to initialize mTLS Node Coordinator server.\n"
+        std::cerr << "[MASS Master " MASS_VERSION_TAG "] Failed to initialize mTLS Node Coordinator server.\n"
                   << "  ca=" << config_.ca_cert_path << "\n";
         ERR_print_errors_fp(stderr);
         return 1;
@@ -584,7 +588,7 @@ int MasterServer::run() {
         const auto master_net = detect_local_network_identity();
         send_portal_json(res, 200, {
             {"status", "ok"},
-            {"version", "V5"},
+            {"version", MASS_VERSION_TAG},
             {"tls", "TLSv1.3"},
             {"e2e_supported", e2e_keypair_.has_value()},
             {"e2e_required", config_.require_e2e},
@@ -3270,12 +3274,12 @@ int MasterServer::run() {
     }
 
     std::thread node_thread([&]() {
-        std::cout << "[MASS Master V3] mTLS Node Coordinator listening on https://"
+        std::cout << "[MASS Master " MASS_VERSION_TAG "] mTLS Node Coordinator listening on https://"
                   << config_.bind_host << ":" << config_.node_mtls_port << " (TLS 1.3 + mTLS)\n";
         node_svr.listen(config_.bind_host, config_.node_mtls_port);
     });
 
-    std::cout << "[MASS Master V3] Android Portal HTTPS listening on https://"
+    std::cout << "[MASS Master " MASS_VERSION_TAG "] Android Portal HTTPS listening on https://"
               << config_.bind_host << ":" << config_.portal_port << " (TLS 1.3 ONLY)\n";
     const bool ok = portal_svr.listen(config_.bind_host, config_.portal_port);
 

@@ -18,9 +18,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.mass_solutions.mass.R
 import com.mass_solutions.mass.state.MassIntent
 import com.mass_solutions.mass.state.MassPortalState
 import com.mass_solutions.mass.state.Screen
@@ -713,8 +715,9 @@ fun PortalGuideDialog(onDismiss: () -> Unit) {
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val verShort = stringResource(R.string.mass_version_short)
             Text(
-                text = if (tr) "MASS v4.1 Kılavuzu" else "MASS v4.1 Guide",
+                text = if (tr) "MASS $verShort Kılavuzu" else "MASS $verShort Guide",
                 style = PortalTypography.nodeTitle,
                 color = PortalPalette.TextPrimary
             )

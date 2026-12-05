@@ -4,6 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 CERTS_DIR="${ROOT_DIR}/certs"
+MASS_VER="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION" 2>/dev/null || true)"
+MASS_VER="${MASS_VER:-5.2.0}"
 
 NODE_ID="$(hostname 2>/dev/null || echo 'mass-node-01')"
 ROLE="server"
@@ -39,10 +41,10 @@ mkdir -p "${ROOT_DIR}/logs"
 if [[ "${INSTALL_SERVICE}" -eq 1 ]]; then
     RUN_USER="${SUDO_USER:-$USER}"
     SERVICE_FILE="/etc/systemd/system/mass-node.service"
-    echo "[MASS Node V4.1.0] Installing systemd service as '${RUN_USER}' at ${SERVICE_FILE}..."
+    echo "[MASS Node V${MASS_VER}] Installing systemd service as '${RUN_USER}' at ${SERVICE_FILE}..."
     sudo tee "${SERVICE_FILE}" >/dev/null <<EOF
 [Unit]
-Description=MASS Backend V4.1.0 Node Agent (${NODE_ID})
+Description=MASS Backend V${MASS_VER} Node Agent (${NODE_ID})
 After=network-online.target
 Wants=network-online.target
 
@@ -62,7 +64,7 @@ WantedBy=multi-user.target
 EOF
     sudo systemctl daemon-reload
     sudo systemctl enable --now mass-node.service
-    echo "[MASS Node V4.1.0] mass-node.service enabled and started."
+    echo "[MASS Node V${MASS_VER}] mass-node.service enabled and started."
     exit 0
 fi
 

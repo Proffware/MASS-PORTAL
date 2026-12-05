@@ -3,10 +3,16 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul 2>&1
 
 REM ==============================================================================
-REM MASS Backend V4.1.0 - Windows Launcher (Master + Node + Tunnel)
+REM MASS Backend - Windows Launcher (Master + Node + Tunnel)
 REM Usage:
 REM   start_mass_v3.bat [--node-id NAME] [--role server^|rack^|workstation^|nas^|pc] [--auto] [--rebuild] [--stop] [--status]
 REM ==============================================================================
+
+set "SCRIPT_DIR=%~dp0"
+if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+set "MASS_VER=5.2.0"
+if exist "%SCRIPT_DIR%\VERSION" set /p MASS_VER=<"%SCRIPT_DIR%\VERSION"
+if exist "%SCRIPT_DIR%\mass-backend\VERSION" if not exist "%SCRIPT_DIR%\VERSION" set /p MASS_VER=<"%SCRIPT_DIR%\mass-backend\VERSION"
 
 set "AUTO_MODE=0"
 set "FORCE_REBUILD=0"
@@ -37,19 +43,17 @@ if /I "%ACTION_MODE%"=="stop" (
     goto finish
 )
 if /I "%ACTION_MODE%"=="status" (
-    echo   [*] MASS V4.1.0 Surec ve Port Durumu:
+    echo   [*] MASS V%MASS_VER% Surec ve Port Durumu:
     powershell -NoProfile -Command "$p = Get-Process mass_master,mass_node,cloudflared -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,StartTime; if ($p) { $p | Format-Table -AutoSize } else { Write-Host '  [INFO] Aktif MASS sureci yok.' }; $c = Get-NetTCPConnection -State Listen -LocalPort 6277,8444,8445 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess; if ($c) { $c | Format-Table -AutoSize } else { Write-Host '  [INFO] 6277/8444/8445 dinlenmiyor.' }"
     goto finish
 )
 if "%AUTO_MODE%"=="0" cls
 echo.
 echo   ============================================================
-echo                MASS Backend V4.1.0 [Windows + Linux]
+echo                MASS Backend V%MASS_VER% [Windows + Linux]
 echo   ============================================================
 echo.
 
-set "SCRIPT_DIR=%~dp0"
-if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "PROJECT_DIR="
 
 for %%C in (
@@ -62,10 +66,11 @@ for %%C in (
 )
 
 if "%PROJECT_DIR%"=="" (
-    echo   [X] V3 proje klasoru [CMakeLists.txt] bulunamadi.
+    echo   [X] MASS proje klasoru [CMakeLists.txt] bulunamadi.
     set "EXIT_CODE=1"
     goto finish
 )
+if exist "%PROJECT_DIR%\VERSION" set /p MASS_VER=<"%PROJECT_DIR%\VERSION"
 
 pushd "%PROJECT_DIR%" >nul
 
@@ -130,7 +135,7 @@ if exist "build\Release\mass_keygen.exe" set "KEYGEN_BIN=build\Release\mass_keyg
 REM Mevcut derlenmis ikililer hazirsa yeniden baslatmada MSBuild/CMake calistirma (aninda baslat).
 REM Kod degisikliginden sonra yeniden derlemek icin: start_mass_v3.bat --rebuild
 if "%FORCE_REBUILD%"=="0" if not "%MASTER_BIN%"=="" if not "%NODE_BIN%"=="" (
-    echo   [OK] Hazir V4.1.0 ikilileri bulundu - hizli baslatiliyor ^(yeniden derleme icin --rebuild^)
+    echo   [OK] Hazir V%MASS_VER% ikilileri bulundu - hizli baslatiliyor ^(yeniden derleme icin --rebuild^)
     goto master_exec_ready
 )
 
@@ -154,7 +159,7 @@ if not defined _HAS_CMAKE (
 )
 
 if not "%MASTER_BIN%"=="" if exist "build\CMakeCache.txt" (
-    echo   [*] Artimli C++20 V4.1.0 derleniyor...
+    echo   [*] Artimli C++20 V%MASS_VER% derleniyor...
     if not "%VS_GEN%"=="" (
         "%CMAKE_CMD%" --build "%PROJECT_DIR%\build" --config Release --parallel -- /nodeReuse:false >> "%PROJECT_DIR%\mass_setup.log" 2>&1
     ) else (
@@ -167,7 +172,7 @@ if not "%MASTER_BIN%"=="" if exist "build\CMakeCache.txt" (
     goto master_exec_ready
 )
 
-echo   [*] C++20 V4.1.0 derleniyor...
+echo   [*] C++20 V%MASS_VER% derleniyor...
 if exist "build\CMakeCache.txt" (
     findstr /I /C:"mingw" "build\CMakeCache.txt" >nul 2>&1 && rmdir /S /Q "build" >nul 2>&1
 )
@@ -370,8 +375,9 @@ if exist "%PROJECT_DIR%\bin\cloudflared.exe" (
     )
 )
 
-echo   [OK] Master [:6277] ve Node [%NODE_ID% - %NODE_ROLE%] aktif [V4.1.0]
+echo   [OK] Master [:6277] ve Node [%NODE_ID% - %NODE_ROLE%] aktif [V%MASS_VER%]
 echo.
+echo   Surum       : V%MASS_VER%
 echo   Cihaz       : %NODE_ID% [%NODE_ROLE%]
 echo   Wi-Fi [LAN] : https://%LAN_IP%:6277
 if not "%CLI_BIN%"=="" (

@@ -16,6 +16,28 @@ val releaseKeystorePath: String? =
         ?: System.getenv("MASS_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }?.takeIf { it.isFile }
 
+val defaultMassVersion = "5.2.0"
+val massVersion: String = sequenceOf(
+    "../backend/VERSION",
+    "VERSION"
+).mapNotNull { rel ->
+    runCatching {
+        val rf = rootProject.layout.projectDirectory.file(rel)
+        if (rf.asFile.isFile) providers.fileContents(rf).asText.orNull?.trim()?.takeIf { it.isNotEmpty() } else null
+    }.getOrNull()
+}.firstOrNull() ?: defaultMassVersion
+val massVerParts = massVersion.split('.').mapNotNull { it.toIntOrNull() }
+val massVersionCode = if (massVerParts.size >= 3) {
+    massVerParts[0] * 10000 + massVerParts[1] * 100 + massVerParts[2]
+} else {
+    50100
+}
+val massVersionShort = if (massVerParts.size >= 2) {
+    "v${massVerParts[0]}.${massVerParts[1]}"
+} else {
+    "v$massVersion"
+}
+
 android {
     namespace = "com.mass_solutions.mass"
     compileSdk {
@@ -26,8 +48,10 @@ android {
         applicationId = "com.mass_solutions.mass"
         minSdk = 26
         targetSdk = 35
-        versionCode = 41
-        versionName = "V4.1.0"
+        versionCode = massVersionCode
+        versionName = "V$massVersion"
+        resValue("string", "mass_version_tag", "V$massVersion")
+        resValue("string", "mass_version_short", massVersionShort)
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -67,6 +91,7 @@ android {
     }
     buildFeatures {
         compose = true
+        resValues = true
     }
 }
 

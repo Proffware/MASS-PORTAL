@@ -3,11 +3,18 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul 2>&1
 
 REM ==============================================================================
-REM MASS Backend V3.3 - Windows Node Installer (Rack / Workstation / NAS / PC)
+REM MASS Backend - Windows Node Installer (Rack / Workstation / NAS / PC)
 REM Usage:
 REM   setup_mass_node_v3.bat [--master-ip IP] [--master-port 8444] [--port 8445]
 REM                          [--node-id NAME] [--role rack^|workstation^|nas^|pc^|server] [--auto] [--rebuild]
 REM ==============================================================================
+
+set "ROOT_DIR=%~dp0"
+if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
+set "MASS_VER=5.2.0"
+if exist "%ROOT_DIR%\VERSION" set /p MASS_VER=<"%ROOT_DIR%\VERSION"
+if not exist "%ROOT_DIR%\VERSION" if exist "%ROOT_DIR%\mass-backend\VERSION" set /p MASS_VER=<"%ROOT_DIR%\mass-backend\VERSION"
+if not exist "%ROOT_DIR%\VERSION" if exist "%ROOT_DIR%\..\VERSION" set /p MASS_VER=<"%ROOT_DIR%\..\VERSION"
 
 set "MASTER_IP="
 set "MASTER_PORT=8444"
@@ -35,12 +42,10 @@ goto parse_args
 if "%AUTO_MODE%"=="0" cls
 echo.
 echo   ============================================================
-echo              MASS Backend V4.1.0 [NODE - Windows]
+echo              MASS Backend V%MASS_VER% [NODE - Windows]
 echo   ============================================================
 echo.
 
-set "ROOT_DIR=%~dp0"
-if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
 if not exist "%ROOT_DIR%\CMakeLists.txt" if exist "%ROOT_DIR%\mass-backend\CMakeLists.txt" set "ROOT_DIR=%ROOT_DIR%\mass-backend"
 if not exist "%ROOT_DIR%\CMakeLists.txt" if exist "%ROOT_DIR%\..\CMakeLists.txt" (
     pushd "%ROOT_DIR%\.." >nul
@@ -133,7 +138,7 @@ if exist "%CMAKE_CMD%" set "_HAS_CMAKE=1"
 where cmake >nul 2>&1 && set "_HAS_CMAKE=1"
 if not defined _HAS_CMAKE goto check_existing_node_bin
 
-echo   [*] mass_node V3.3 derleniyor / guncelleniyor...
+echo   [*] mass_node V%MASS_VER% derleniyor / guncelleniyor...
 if exist "build\CMakeCache.txt" (
     findstr /I /C:"mingw" "build\CMakeCache.txt" >nul 2>&1 && rmdir /S /Q "build" >nul 2>&1
 )
@@ -185,8 +190,9 @@ echo   [OK] Guvenlik duvari [:%NODE_PORT%] ayarlandi
 if not exist "logs" mkdir "logs"
 powershell -NoProfile -Command "Start-Process -FilePath '%NODE_BIN%' -ArgumentList @('--node-id','%NODE_ID%','--role','%ROLE%','--master-host','%MASTER_IP%','--master-port','%MASTER_PORT%','--port','%NODE_PORT%','--ip','%LOCAL_IP%','--cert','certs\node.crt','--key','certs\node.key','--ca','certs\ca.crt','--log-file','logs\node.log') -WorkingDirectory '%ROOT_DIR%' -WindowStyle Hidden"
 ping -n 3 127.0.0.1 >nul
-echo   [OK] mass_node V4.1.0 aktif [%NODE_ID% - %ROLE%]
+echo   [OK] mass_node V%MASS_VER% aktif [%NODE_ID% - %ROLE%]
 echo.
+echo   Surum  : V%MASS_VER%
 echo   Dugum  : %NODE_ID% [%ROLE%] - %LOCAL_IP%:%NODE_PORT%
 echo   Master : https://%MASTER_IP%:%MASTER_PORT% [mTLS]
 echo.

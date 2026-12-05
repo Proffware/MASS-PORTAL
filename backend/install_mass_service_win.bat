@@ -3,7 +3,7 @@ setlocal EnableExtensions
 chcp 65001 >nul 2>&1
 
 REM ============================================================================
-REM MASS Portal - Windows Boot Autostart & Crash Recovery Installer (V4.1)
+REM MASS Portal - Windows Boot Autostart & Crash Recovery Installer
 REM - When run as Administrator: installs elevated Scheduled Task (MASS_Portal_Autostart)
 REM - When run as standard user: installs Unicode-safe HKCU Run autostart (no UAC error)
 REM ============================================================================

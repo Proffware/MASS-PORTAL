@@ -72,11 +72,15 @@ struct WinsockGuard {
 } // namespace
 #endif
 
+#ifndef MASS_VERSION_TAG
+#define MASS_VERSION_TAG "V5.2.0"
+#endif
+
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     WinsockGuard wsa_guard;
     if (!wsa_guard.ok) {
-        std::cerr << "[MASS Node V3] WSAStartup failed.\n";
+        std::cerr << "[MASS Node " MASS_VERSION_TAG "] WSAStartup failed.\n";
         return 1;
     }
 #endif

@@ -15,8 +15,12 @@
 
 namespace {
 
+#ifndef MASS_VERSION_TAG
+#define MASS_VERSION_TAG "V5.2.0"
+#endif
+
 void print_usage() {
-    std::cout << "MASS CLI - Single-Device Lock, PKI & State Manager\n"
+    std::cout << "MASS CLI " MASS_VERSION_TAG " - Single-Device Lock, PKI & State Manager\n"
               << "Usage:\n"
               << "  mass-cli [--db mass_state.db] device pair-code [--ca certs/ca.crt]\n"
               << "  mass-cli [--db mass_state.db] device revoke\n"
@@ -222,6 +226,7 @@ int main(int argc, char* argv[]) {
     } else if (cmd == "status") {
         const auto dev = db.get_paired_device();
         const auto ide_pub = db.get_ide_public_key();
+        std::cout << "Version           : " MASS_VERSION_TAG "\n";
         std::cout << "Master Machine ID : " << mass::hw::get_master_machine_id() << "\n";
         std::cout << "Paired Device     : " << (dev ? ("ACTIVE (" + dev->paired_at + ")") : "NONE") << "\n";
         std::cout << "IDE ECDSA Key     : " << (ide_pub ? "PINNED" : "NONE") << "\n";

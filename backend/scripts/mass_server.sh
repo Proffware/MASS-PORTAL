@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-# MASS Backend V3 — All-In-One Zero-Setup (LAN + 4G/5G Auto-Tunnel + 30/60 FPS)
+# MASS Backend — All-In-One Zero-Setup (LAN + 4G/5G Auto-Tunnel + 30/60 FPS)
 # End user runs ONE command — no extra apps, no router port-forwarding, no accounts!
 # ============================================================================
 set -euo pipefail
@@ -9,6 +9,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" && -f "${ROOT_DIR}/../CMakeLists.txt" ]]; then
     ROOT_DIR="$(cd "${ROOT_DIR}/.." && pwd)"
 fi
+MASS_VER="$(tr -d ' \t\r\n' < "${ROOT_DIR}/VERSION" 2>/dev/null || true)"
+MASS_VER="${MASS_VER:-5.2.0}"
 
 BUILD_DIR="${ROOT_DIR}/build"
 BIN_DIR="${ROOT_DIR}/bin"
@@ -51,7 +53,7 @@ while [[ $# -gt 0 ]]; do
         --skip-deps)        SKIP_DEPS=1; shift ;;
         --regen-certs)      REGEN_CERTS=1; shift ;;
         --help|-h)
-            echo "MASS Backend V3 All-In-One ETS (Linux)"
+            echo "MASS Backend V${MASS_VER} All-In-One ETS (Linux)"
             echo "  Default: builds, generates TLS 1.3 SAN certs, starts Master + Node + 4G/5G Auto-Tunnel."
             echo "  --no-4g             Disable automatic 4G/5G public HTTPS tunnel"
             echo "  --foreground        Run mass_master in foreground instead of systemd"
@@ -64,7 +66,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 echo "============================================================"
-echo " MASS Backend V4.1.0 — All-In-One (LAN + 4G/5G + 0.2ms Touch)"
+echo " MASS Backend V${MASS_VER} — All-In-One (LAN + 4G/5G + 0.2ms Touch)"
 echo "============================================================"
 
 # 1. Dependencies
@@ -90,7 +92,7 @@ if [[ ! -f "${ROOT_DIR}/CMakeLists.txt" ]]; then
     exit 1
 fi
 
-echo "[2/7] Compiling MASS Backend V3..."
+echo "[2/7] Compiling MASS Backend V${MASS_VER}..."
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release
 cmake --build "${BUILD_DIR}" -j"$(nproc 2>/dev/null || echo 4)"
 ctest --test-dir "${BUILD_DIR}" --output-on-failure
@@ -219,7 +221,7 @@ if [[ "${INSTALL_SERVICE}" -eq 1 ]]; then
     if [[ "${NODE_ONLY}" -eq 0 ]]; then
         sudo tee /etc/systemd/system/mass-master.service >/dev/null <<EOF
 [Unit]
-Description=MASS Backend V4 Master Coordinator
+Description=MASS Backend V${MASS_VER} Master Coordinator
 After=network-online.target
 Wants=network-online.target
 
@@ -243,7 +245,7 @@ EOF
     DISP_VAL="${DISPLAY:-:0}"
     sudo tee /etc/systemd/system/mass-node.service >/dev/null <<EOF
 [Unit]
-Description=MASS Backend V4 Node Agent (${HOST_NAME})
+Description=MASS Backend V${MASS_VER} Node Agent (${HOST_NAME})
 After=network-online.target mass-master.service
 Wants=network-online.target
 
@@ -320,7 +322,7 @@ if [[ "${NODE_ONLY}" -eq 0 && "${ENABLE_4G_TUNNEL}" -eq 1 ]]; then
         if [[ -n "${TUNNEL_EXEC}" ]]; then
             sudo tee /etc/systemd/system/mass-tunnel.service >/dev/null <<EOF
 [Unit]
-Description=MASS Backend V4 Built-In 4G/5G HTTPS Tunnel
+Description=MASS Backend V${MASS_VER} Built-In 4G/5G HTTPS Tunnel
 After=network-online.target mass-master.service
 Wants=network-online.target
 
@@ -350,7 +352,7 @@ EOF
 fi
 
 echo "============================================================"
-echo " MASS Backend V4.1.0 READY (LAN + 4G/5G + 0.2ms Touch)"
+echo " MASS Backend V${MASS_VER} READY (LAN + 4G/5G + 0.2ms Touch)"
 if [[ "${NODE_ONLY}" -eq 0 ]]; then
 echo " Local Wi-Fi URL    : https://${LAN_IP}:${PORTAL_PORT}"
 if [[ -n "${REMOTE_4G_URL}" ]]; then

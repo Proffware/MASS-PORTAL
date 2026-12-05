@@ -32,10 +32,11 @@ class TestTier1V4Features(unittest.TestCase):
         cls.cluster.wait_for_node_online(cls.client, timeout=15.0)
 
     def test_v4_01_health_version_and_node_mac_address(self) -> None:
+        expected_ver = (BACKEND_DIR / "VERSION").read_text(encoding="utf-8").strip()
         h = self.client.health()
         self.assertEqual(h.status, 200, h.text)
         hj = h.require_json()
-        self.assertIn(hj.get("version"), ("V4", "V5"))
+        self.assertEqual(hj.get("version"), f"V{expected_ver}")
 
         nodes_res = self.client.nodes()
         self.assertEqual(nodes_res.status, 200, nodes_res.text)
@@ -264,10 +265,17 @@ class TestTier1V4Features(unittest.TestCase):
         self.assertIn("data:", r_sse.text)
 
     def test_v4_06_version_and_android_contracts(self) -> None:
-        self.assertEqual((BACKEND_DIR / "VERSION").read_text(encoding="utf-8").strip(), "5.1.0")
+        expected_ver = (BACKEND_DIR / "VERSION").read_text(encoding="utf-8").strip()
+        self.assertRegex(expected_ver, r"^\d+\.\d+\.\d+$")
+        android_ver_file = ANDROID_DIR / "VERSION"
+        if android_ver_file.is_file():
+            self.assertEqual(android_ver_file.read_text(encoding="utf-8").strip(), expected_ver)
         gradle = (ANDROID_DIR / "app" / "build.gradle.kts").read_text(encoding="utf-8")
-        self.assertIn("versionCode = 41", gradle)
-        self.assertIn('versionName = "V4.1.0"', gradle)
+        self.assertIn(f'val defaultMassVersion = "{expected_ver}"', gradle)
+        self.assertIn('versionName = "V$massVersion"', gradle)
+        self.assertIn("versionCode = massVersionCode", gradle)
+        cmake_txt = (BACKEND_DIR / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn('file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" MASS_VERSION_RAW)', cmake_txt)
         manifest = (ANDROID_DIR / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
         self.assertIn("POST_NOTIFICATIONS", manifest)
 

@@ -43,11 +43,15 @@ std::string read_file_str(const std::string& path) {
 
 } // namespace
 
+#ifndef MASS_VERSION_TAG
+#define MASS_VERSION_TAG "V5.2.0"
+#endif
+
 int main(int argc, char* argv[]) {
 #ifdef _WIN32
     WinsockGuard wsa_guard;
     if (!wsa_guard.ok) {
-        std::cerr << "[MASS Master V3] WSAStartup failed.\n";
+        std::cerr << "[MASS Master " MASS_VERSION_TAG "] WSAStartup failed.\n";
         return 1;
     }
 #endif
@@ -138,13 +142,13 @@ int main(int argc, char* argv[]) {
     }
 
     const std::string machine_id = mass::hw::get_master_machine_id();
-    std::cout << "[MASS Master V3] Hardware Machine ID: " << machine_id << "\n";
+    std::cout << "[MASS Master " MASS_VERSION_TAG "] Hardware Machine ID: " << machine_id << "\n";
 
     std::string pubkey_pem = mass::licensing::kEmbeddedVendorPublicKeyPem;
     if (!cfg.vendor_pubkey_path.empty()) {
         pubkey_pem = read_file_str(cfg.vendor_pubkey_path);
         if (pubkey_pem.empty()) {
-            std::cerr << "[MASS Master V3] Failed to read vendor public key: " << cfg.vendor_pubkey_path << "\n";
+            std::cerr << "[MASS Master " MASS_VERSION_TAG "] Failed to read vendor public key: " << cfg.vendor_pubkey_path << "\n";
             return 1;
         }
     }
@@ -152,16 +156,16 @@ int main(int argc, char* argv[]) {
     const auto lic_res = mass::licensing::load_and_verify_license(
         cfg.license_path, machine_id, pubkey_pem);
     if (!lic_res.valid || !lic_res.payload) {
-        std::cerr << "[MASS Master V3] LICENSE ERROR: " << lic_res.error << "\n";
+        std::cerr << "[MASS Master " MASS_VERSION_TAG "] LICENSE ERROR: " << lic_res.error << "\n";
         return 1;
     }
 
-    std::cout << "[MASS Master V3] License verified (max_nodes=" << lic_res.payload->max_nodes
+    std::cout << "[MASS Master " MASS_VERSION_TAG "] License verified (max_nodes=" << lic_res.payload->max_nodes
               << ", expires_at=" << lic_res.payload->expires_at << ")\n";
 
     mass::storage::Database db(cfg.db_path);
     if (!db.init_schema()) {
-        std::cerr << "[MASS Master V3] Failed to initialize SQLite schema at " << cfg.db_path << "\n";
+        std::cerr << "[MASS Master " MASS_VERSION_TAG "] Failed to initialize SQLite schema at " << cfg.db_path << "\n";
         return 1;
     }
 

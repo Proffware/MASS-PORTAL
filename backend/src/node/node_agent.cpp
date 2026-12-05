@@ -214,8 +214,12 @@ int run_node_daemon(const NodeConfig& cfg) {
 
     // Local mTLS control server (:8445)
     httplib::SSLServer node_svr(cfg.cert_path.c_str(), cfg.key_path.c_str(), cfg.ca_cert_path.c_str());
+#ifndef MASS_VERSION_TAG
+#define MASS_VERSION_TAG "V5.2.0"
+#endif
+
     if (!node_svr.is_valid()) {
-        std::cerr << "[MASS Node V3] Failed to start mTLS listener. Check certs:\n"
+        std::cerr << "[MASS Node " MASS_VERSION_TAG "] Failed to start mTLS listener. Check certs:\n"
                   << "  cert=" << cfg.cert_path << " key=" << cfg.key_path << " ca=" << cfg.ca_cert_path << "\n";
         ERR_print_errors_fp(stderr);
         return 1;
@@ -906,9 +910,9 @@ int run_node_daemon(const NodeConfig& cfg) {
                     sync_signers_from_master(reg_res->body);
                     registered = true;
                     backoff_sec = 1;
-                    std::cout << "[MASS Node V3] Connected & registered with Master as " << cfg.node_id << "\n";
+                    std::cout << "[MASS Node " MASS_VERSION_TAG "] Connected & registered with Master as " << cfg.node_id << "\n";
                 } else {
-                    std::cerr << "[MASS Node V3] Master mTLS unreachable ("
+                    std::cerr << "[MASS Node " MASS_VERSION_TAG "] Master mTLS unreachable ("
                               << (reg_res ? ("HTTP " + std::to_string(reg_res->status)) : httplib::to_string(reg_res.error()))
                               << "), retrying in " << backoff_sec << "s...\n";
                     std::this_thread::sleep_for(std::chrono::seconds(backoff_sec));
@@ -976,7 +980,7 @@ int run_node_daemon(const NodeConfig& cfg) {
 
             auto tel_res = master_cli.Post("/internal/nodes/telemetry", tel.dump(), "application/json");
             if (!tel_res || tel_res->status != 200) {
-                std::cerr << "[MASS Node V3] Telemetry push failed ("
+                std::cerr << "[MASS Node " MASS_VERSION_TAG "] Telemetry push failed ("
                           << (tel_res ? ("HTTP " + std::to_string(tel_res->status)) : httplib::to_string(tel_res.error()))
                           << "); triggering auto-reconnect (backoff " << backoff_sec << "s)...\n";
                 registered = false;
@@ -991,7 +995,7 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
     });
 
-    std::cout << "[MASS Node V3] mTLS Control Listener on https://"
+    std::cout << "[MASS Node " MASS_VERSION_TAG "] mTLS Control Listener on https://"
               << cfg.listen_host << ":" << cfg.listen_port << "\n";
     const bool ok = node_svr.listen(cfg.listen_host, cfg.listen_port);
     running = false;

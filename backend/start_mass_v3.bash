@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# MASS Backend V3 — Clean Launcher (Master + Node + 4G/5G Tunnel)
+# MASS Backend — Clean Launcher (Master + Node + 4G/5G Tunnel)
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MASS_VER="5.2.0"
+for _vf in "${SCRIPT_DIR}/VERSION" "${SCRIPT_DIR}/mass-backend/VERSION"; do
+    if [[ -f "${_vf}" ]]; then
+        _v="$(tr -d ' \t\r\n' < "${_vf}" 2>/dev/null || true)"
+        [[ -n "${_v}" ]] && MASS_VER="${_v}" && break
+    fi
+done
 
 C_CYAN='\033[1;36m'
 C_GREEN='\033[1;32m'
@@ -48,7 +57,7 @@ cat << 'BANNER'
  ░░  ░░░░  ░░░░░░ ░░░░░ ░░ ░   ░░     ░░░ ░░░  ░   ░░  ░░  ░░░░░░░
   ░   ░ ░   ░ ░░░░  ░░░░  ░     ░      ░░░  ░   ░   ░   ░   ░ ░░░░░
 BANNER
-printf "${C_BOLD}                      V4.1.0 • Cross-Platform${C_RST}\n\n"
+printf "${C_BOLD}                      V%s • Cross-Platform${C_RST}\n\n" "${MASS_VER}"
 
 AUTO_MODE=0
 ACTION_MODE="start"
@@ -91,7 +100,11 @@ for candidate in \
         break
     fi
 done
-[[ -n "${PROJECT_DIR}" ]] || fail "V3 proje klasörü (CMakeLists.txt) bulunamadı."
+[[ -n "${PROJECT_DIR}" ]] || fail "MASS proje klasörü (CMakeLists.txt) bulunamadı."
+if [[ -f "${PROJECT_DIR}/VERSION" ]]; then
+    _pv="$(tr -d ' \t\r\n' < "${PROJECT_DIR}/VERSION" 2>/dev/null || true)"
+    [[ -n "${_pv}" ]] && MASS_VER="${_pv}"
+fi
 
 DEFAULT_NAME="$(hostname 2>/dev/null || echo 'mass-master')"
 if [[ "${AUTO_MODE}" -eq 1 ]]; then
@@ -129,12 +142,12 @@ stop_wave
 ok "Eski süreçler temizlendi"
 
 chmod +x scripts/mass_server.sh scripts/mass_node.sh
-start_wave "MASS Backend V4.1.0 derleniyor, sertifikalar ve servisler hazırlanıyor..."
+start_wave "MASS Backend V${MASS_VER} derleniyor, sertifikalar ve servisler hazırlanıyor..."
 if ./scripts/mass_server.sh --skip-deps --node-id "${NODE_ID}" --role "${NODE_ROLE}" "${PASS_ARGS[@]}" >>"${LOG_FILE}" 2>&1; then
     stop_wave
     ok "C++20 derleme ve birim testleri tamamlandı"
     ok "TLS 1.3 / mTLS sertifikaları ve donanım lisansı doğrulandı"
-    ok "Master (:6277), Node (${NODE_ID} • ${NODE_ROLE}) ve 4G/5G Tünel aktif [V4.1.0]"
+    ok "Master (:6277), Node (${NODE_ID} • ${NODE_ROLE}) ve 4G/5G Tünel aktif [V${MASS_VER}]"
 else
     stop_wave
     printf "  ${C_RED}✖ Kurulum başarısız oldu. Son log satırları:${C_RST}\n"
@@ -148,7 +161,7 @@ PAIR_OUT="$("${PROJECT_DIR}/build/mass-cli" --db "${PROJECT_DIR}/mass_state.db" 
 PAIR_CODE="$(echo "${PAIR_OUT}" | grep -oE '[0-9]{6}' | tail -n 1 || true)"
 
 echo ""
-printf "  ${C_BOLD}Sürüm        :${C_RST} V3\n"
+printf "  ${C_BOLD}Sürüm        :${C_RST} V%s\n" "${MASS_VER}"
 printf "  ${C_BOLD}Cihaz        :${C_RST} %s (%s)\n" "${NODE_ID}" "${NODE_ROLE}"
 printf "  ${C_BOLD}Wi-Fi (LAN)  :${C_RST} https://%s:6277\n" "${LAN_IP}"
 if [[ -n "${TUNNEL_URL}" ]]; then

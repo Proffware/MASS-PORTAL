@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.mass_solutions.mass.animations.MassRippleLoader
 import com.mass_solutions.mass.network.ApiResponse
@@ -2174,7 +2175,7 @@ fun MassPortalApp() {
                             color = PortalPalette.TextPrimary
                         )
                         Text(
-                            text = "v4.1",
+                            text = stringResource(R.string.mass_version_short),
                             style = PortalTypography.monoCaption,
                             color = PortalPalette.TextSecondary
                         )

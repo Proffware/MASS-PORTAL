@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
-# MASS Backend V3.3 — Clean Node Installer (Server Rack / Workstation / NAS / PC)
+# MASS Backend — Clean Node Installer (Server Rack / Workstation / NAS / PC)
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MASS_VER="5.2.0"
+for _vf in "${SCRIPT_DIR}/VERSION" "${SCRIPT_DIR}/mass-backend/VERSION" "${SCRIPT_DIR}/../VERSION"; do
+    if [[ -f "${_vf}" ]]; then
+        _v="$(tr -d ' \t\r\n' < "${_vf}" 2>/dev/null || true)"
+        [[ -n "${_v}" ]] && MASS_VER="${_v}" && break
+    fi
+done
 
 C_CYAN='\033[1;36m'
 C_GREEN='\033[1;32m'
@@ -48,7 +57,7 @@ cat << 'BANNER'
  ░░  ░░░░  ░░░░░░ ░░░░░ ░░ ░   ░░     ░░░ ░░░  ░   ░░  ░░  ░░░░░░░
   ░   ░ ░   ░ ░░░░  ░░░░  ░     ░      ░░░  ░   ░   ░   ░   ░ ░░░░░
 BANNER
-printf "${C_BOLD}                V4.1.0 • Cross-Platform (NODE)${C_RST}\n\n"
+printf "${C_BOLD}                V%s • Cross-Platform (NODE)${C_RST}\n\n" "${MASS_VER}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="${SCRIPT_DIR}"
@@ -164,11 +173,11 @@ fi
 sudo systemctl stop mass-node >/dev/null 2>&1 || true
 sudo pkill -9 mass_node >/dev/null 2>&1 || true
 
-start_wave "mass_node V3.3 derleniyor..."
+start_wave "mass_node V${MASS_VER} derleniyor..."
 if cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DMASS_BUILD_TESTS=OFF >>"${LOG_FILE}" 2>&1 && \
    cmake --build "${BUILD_DIR}" --target mass_node -j"$(nproc 2>/dev/null || echo 4)" >>"${LOG_FILE}" 2>&1; then
     stop_wave
-    ok "mass_node V3.3 derlendi"
+    ok "mass_node V${MASS_VER} derlendi"
 else
     stop_wave
     printf "  ${C_RED}✖ Derleme hatası:${C_RST}\n"
@@ -201,7 +210,7 @@ DISP_VAL="${DISPLAY:-:0}"
 
 sudo tee /etc/systemd/system/mass-node.service >/dev/null <<EOF
 [Unit]
-Description=MASS Backend V4.1.0 Node (${NODE_ID} - ${ROLE})
+Description=MASS Backend V${MASS_VER} Node (${NODE_ID} - ${ROLE})
 After=network-online.target
 Wants=network-online.target
 
@@ -232,6 +241,6 @@ else
 fi
 
 echo ""
-printf "  ${C_BOLD}Sürüm  :${C_RST} V4.1.0\n"
+printf "  ${C_BOLD}Sürüm  :${C_RST} V%s\n" "${MASS_VER}"
 printf "  ${C_BOLD}Düğüm  :${C_RST} %s (%s) • %s:%s\n" "${NODE_ID}" "${ROLE}" "${LOCAL_IP}" "${NODE_PORT}"
 printf "  ${C_BOLD}Master :${C_RST} https://%s:%s (mTLS)\n\n" "${MASTER_IP}" "${MASTER_PORT}"

@@ -9,8 +9,12 @@
 
 namespace {
 
+#ifndef MASS_VERSION_TAG
+#define MASS_VERSION_TAG "V5.2.0"
+#endif
+
 void print_usage() {
-    std::cout << "MASS Ed25519 License Keygen\n"
+    std::cout << "MASS Ed25519 License Keygen " MASS_VERSION_TAG "\n"
               << "Usage:\n"
               << "  mass_keygen gen-keys <priv.pem> <pub.pem>\n"
               << "  mass_keygen sign --priv <priv.pem> --machine-id <id|self> --max-nodes <N> "

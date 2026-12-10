@@ -1,3 +1,5 @@
+<img width="2720" height="1530" alt="Code_Generated_Image" src="https://github.com/user-attachments/assets/c153d6fe-9a03-4759-9e8c-d3ff8752bc0f" />
+
 # MASS Portal (`v5.3.0`)
 
 MASS Portal is a self-hosted remote management and monitoring stack built for people who want direct control over their own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a Jetpack Compose Android app, providing live telemetry, a persistent remote shell, remote desktop streaming, SHA-256 verified file transfers, and an optional local LLM assistant (**SI**) backed by Ollama.

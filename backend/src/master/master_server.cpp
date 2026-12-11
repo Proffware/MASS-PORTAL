@@ -1,6 +1,7 @@
 #include "mass/master_server.hpp"
 #include "mass/crypto.hpp"
 #include "mass/ssa.hpp"
+#include "mass/webui.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -8,10 +9,12 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <future>
 #include <httplib.h>
 #include <iostream>
 #include <memory>
 #include <openssl/err.h>
+#include <openssl/rand.h>
 #include <openssl/ssl.h>
 #include <regex>
 #include <span>
@@ -139,6 +142,10 @@ MasterServer::MasterServer(
       ide_nonce_store_(std::chrono::seconds{30}),
       attestation_challenge_store_(std::chrono::seconds{60}) {
     e2e_keypair_ = crypto::generate_ecdsa_p256_keypair();
+    webui_signer_keypair_ = crypto::generate_ecdsa_p256_keypair();
+    if (!config_.ai_endpoints.empty()) {
+        ssa::set_custom_ai_endpoints(config_.ai_endpoints);
+    }
     if (e2e_keypair_ && !config_.server_cert_path.empty() && !config_.server_key_path.empty()) {
         std::ifstream cert_ifs(config_.server_cert_path, std::ios::binary);
         if (cert_ifs.is_open()) {
@@ -173,6 +180,9 @@ MasterServer::MasterServer(
 MasterServer::~MasterServer() {
     if (e2e_keypair_) {
         crypto::secure_zero_string(e2e_keypair_->private_pem);
+    }
+    if (webui_signer_keypair_) {
+        crypto::secure_zero_string(webui_signer_keypair_->private_pem);
     }
     crypto::secure_zero_string(config_.cf_access_client_secret);
 }
@@ -605,7 +615,9 @@ int MasterServer::run() {
             {"policy_mode", full_access ? "full_access" : "restricted"},
             {"quota", {
                 {"used_nodes", used_nodes},
-                {"max_nodes", license_.max_nodes}
+                {"base_nodes", std::max(16, license_.max_nodes)},
+                {"max_nodes", 0},
+                {"unlimited", true}
             }}
         }, ctx);
     });
@@ -1130,11 +1142,127 @@ int MasterServer::run() {
         send_portal_raw_json(res, node_res->status, node_res->body, ctx);
     });
 
+    auto discover_mesh_models = [&]() -> std::vector<ssa::LocalModelInfo> {
+        std::vector<ssa::LocalModelInfo> all_models = ssa::discover_local_models();
+        for (auto& m : all_models) {
+            m.compute_node_id = "master";
+            m.compute_hostname = "Master";
+        }
+
+        std::vector<std::tuple<std::string, std::string, std::string>> online_nodes;
+        {
+            std::lock_guard<std::mutex> lock(telemetry_mutex_);
+            for (const auto& [nid, url] : node_control_urls_) {
+                if (is_node_online_locked(nid) && !url.empty()) {
+                    std::string hn = nid;
+                    if (auto it = live_telemetry_.find(nid); it != live_telemetry_.end() && !it->second.hostname.empty()) {
+                        hn = it->second.hostname;
+                    }
+                    online_nodes.emplace_back(nid, hn, url);
+                }
+            }
+        }
+
+        std::vector<std::future<std::vector<ssa::LocalModelInfo>>> futs;
+        for (const auto& [nid, hn, url] : online_nodes) {
+            futs.push_back(std::async(std::launch::async, [&, nid, hn, url]() {
+                std::vector<ssa::LocalModelInfo> found;
+                auto cli = make_node_mtls_client(url, config_, nid);
+                cli->set_connection_timeout(1, 500000);
+                cli->set_read_timeout(5, 0);
+                if (auto r = cli->Get("/node/ai/models"); r && r->status == 200) {
+                    const auto j = nlohmann::json::parse(r->body, nullptr, false);
+                    if (j.is_object() && j.contains("models") && j["models"].is_array()) {
+                        for (const auto& item : j["models"]) {
+                            if (!item.is_object()) continue;
+                            ssa::LocalModelInfo info;
+                            info.id = item.value("id", "");
+                            if (info.id.empty()) continue;
+                            info.name = item.value("name", info.id);
+                            info.runtime = item.value("runtime", "Ollama");
+                            info.quant = item.value("quant", "unknown");
+                            info.context_window = item.value("context_window", 0);
+                            info.running = item.value("running", false);
+                            info.vram_gb = item.value("vram_gb", 0.0);
+                            info.status = item.value("status", "available");
+                            info.endpoint_url = item.value("endpoint_url", "");
+                            info.compute_node_id = nid;
+                            info.compute_hostname = hn;
+                            found.push_back(std::move(info));
+                        }
+                    }
+                }
+                return found;
+            }));
+        }
+
+        std::unordered_set<std::string> master_local_keys;
+        for (const auto& m : all_models) {
+            master_local_keys.insert(m.id + "|" + m.endpoint_url);
+        }
+
+        for (std::size_t idx = 0; idx < futs.size(); ++idx) {
+            try {
+                const bool is_loopback_node =
+                    (std::get<2>(online_nodes[idx]).find("127.0.0.1") != std::string::npos ||
+                     std::get<2>(online_nodes[idx]).find("localhost") != std::string::npos);
+                auto sub = futs[idx].get();
+                for (auto& m : sub) {
+                    if (is_loopback_node && master_local_keys.count(m.id + "|" + m.endpoint_url) > 0) {
+                        continue;
+                    }
+                    all_models.push_back(std::move(m));
+                }
+            } catch (...) {
+            }
+        }
+        return all_models;
+    };
+
+    auto make_webui_cmd_sig_headers = [&](const std::string& target_node_id,
+                                          const std::string& action,
+                                          const nlohmann::json& params) -> httplib::Headers {
+        httplib::Headers hdrs;
+        if (!webui_signer_keypair_) return hdrs;
+        std::array<uint8_t, 16> rnd{};
+        if (RAND_bytes(rnd.data(), static_cast<int>(rnd.size())) != 1) return hdrs;
+        static constexpr char kHex[] = "0123456789abcdef";
+        std::string nonce;
+        nonce.reserve(32);
+        for (uint8_t b : rnd) {
+            nonce.push_back(kHex[(b >> 4) & 0xF]);
+            nonce.push_back(kHex[b & 0xF]);
+        }
+        const std::string expected_cmd =
+            (params.is_object() && params.contains("command") && params["command"].is_string())
+                ? params["command"].get<std::string>()
+                : action;
+        const std::string payload = "CMD\n" + target_node_id + "\n" + expected_cmd + "\n" + nonce;
+        const std::span<const uint8_t> sp(reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+        if (auto sig = crypto::sign_ecdsa_p256(webui_signer_keypair_->private_pem, sp)) {
+            hdrs.emplace("X-MASS-Origin-Actor", "webui");
+            hdrs.emplace("X-MASS-Origin-Nonce", nonce);
+            hdrs.emplace("X-MASS-Cmd-Signature", crypto::base64_encode(*sig));
+        }
+        return hdrs;
+    };
+
+    auto sync_webui_signer_to_node = [&](const std::string& control_url, const std::string& expected_cn) {
+        nlohmann::json sync_body = nlohmann::json::object();
+        if (auto pdev = db_.get_paired_device()) sync_body["paired_device_pubkey_pem"] = pdev->device_public_key_pem;
+        if (auto ide_pub = db_.get_ide_public_key()) sync_body["ide_pubkey_pem"] = *ide_pub;
+        if (webui_signer_keypair_) sync_body["webui_pubkey_pem"] = webui_signer_keypair_->public_pem;
+        auto sync_cli = make_node_mtls_client(control_url, config_, expected_cn);
+        sync_cli->set_connection_timeout(3, 0);
+        sync_cli->set_read_timeout(4, 0);
+        sync_cli->Post("/node/sync-signers", sync_body.dump(), "application/json");
+    };
+
     portal_svr.Get("/v1/ssa/models", [&](const httplib::Request& req, httplib::Response& res) {
         PortalRequestCtx ctx;
         if (!authenticate_and_unwrap_portal(req, res, ctx)) return;
 
-        const auto models = ssa::discover_local_models();
+        const auto models = discover_mesh_models();
         nlohmann::json arr = nlohmann::json::array();
         for (const auto& m : models) {
             arr.push_back({
@@ -1145,7 +1273,10 @@ int MasterServer::run() {
                 {"context_window", m.context_window},
                 {"running", m.running},
                 {"vram_gb", m.vram_gb},
-                {"status", m.status}
+                {"status", m.status},
+                {"endpoint_url", m.endpoint_url},
+                {"compute_node_id", m.compute_node_id},
+                {"compute_hostname", m.compute_hostname}
             });
         }
         send_portal_json(res, 200, {{"models", arr}}, ctx);
@@ -1173,7 +1304,7 @@ int MasterServer::run() {
         rec.target_node_id = resolved->first;
         const std::string& control_url = resolved->second;
 
-        auto node_cli = make_node_mtls_client(control_url, config_);
+        auto node_cli = make_node_mtls_client(control_url, config_, rec.target_node_id);
         node_cli->set_connection_timeout(5, 0);
         node_cli->set_read_timeout(310, 0);
         node_cli->set_write_timeout(60, 0);
@@ -1182,7 +1313,17 @@ int MasterServer::run() {
             {"action", prop.action},
             {"params", rec.params}
         };
-        auto node_res = node_cli->Post("/node/action", origin_hdrs, req_payload.dump(), "application/json");
+        httplib::Headers eff_hdrs = origin_hdrs;
+        if (eff_hdrs.empty() && webui_signer_keypair_) {
+            eff_hdrs = make_webui_cmd_sig_headers(rec.target_node_id, prop.action, rec.params);
+        }
+        auto node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
+        if (node_res && node_res->status == 401 && origin_hdrs.empty() && webui_signer_keypair_ &&
+            node_res->body.find("No trusted signer public key") != std::string::npos) {
+            sync_webui_signer_to_node(control_url, rec.target_node_id);
+            eff_hdrs = make_webui_cmd_sig_headers(rec.target_node_id, prop.action, rec.params);
+            node_res = node_cli->Post("/node/action", eff_hdrs, req_payload.dump(), "application/json");
+        }
         if (!node_res) {
             rec.ok = false;
             rec.exit_code = -1;
@@ -1220,6 +1361,10 @@ int MasterServer::run() {
         int err_status = 400;
         nlohmann::json err_body;
         std::string model_id;
+        std::string compute_node_id = "master";
+        std::string compute_runtime;
+        std::string compute_endpoint_url;
+        std::string policy_mode; // "" (Android full_access) | "hybrid" | "autonomous" | "strict"
         std::string query;
         std::string scope_node = "all";
         std::string canonical_scope_node = "all";
@@ -1268,6 +1413,31 @@ int MasterServer::run() {
         }
         if (body.contains("attach_screenshot") && body["attach_screenshot"].is_boolean()) {
             v.attach_screenshot = body["attach_screenshot"].get<bool>();
+        }
+        if (body.contains("compute_node_id") && body["compute_node_id"].is_string()) {
+            const std::string cid = body["compute_node_id"].get<std::string>();
+            if (!cid.empty()) v.compute_node_id = cid;
+        }
+        if (body.contains("runtime") && body["runtime"].is_string()) {
+            v.compute_runtime = body["runtime"].get<std::string>();
+        }
+        if (body.contains("endpoint_url") && body["endpoint_url"].is_string()) {
+            v.compute_endpoint_url = body["endpoint_url"].get<std::string>();
+        }
+        if (body.contains("policy_mode") && body["policy_mode"].is_string()) {
+            const std::string pm = body["policy_mode"].get<std::string>();
+            if (pm == "hybrid" || pm == "autonomous" || pm == "strict") {
+                v.policy_mode = pm;
+            }
+        }
+        if (v.compute_node_id != "master") {
+            auto c_res = resolve_online_target(v.compute_node_id);
+            if (!c_res) {
+                v.err_status = 404;
+                v.err_body = {{"error", "Compute AI node is not connected: " + v.compute_node_id}};
+                return v;
+            }
+            v.compute_node_id = c_res->first;
         }
         if (v.scope_node != "all") {
             auto resolved = resolve_online_target(v.scope_node);
@@ -1375,6 +1545,145 @@ int MasterServer::run() {
             }
         }
 
+        static std::mutex mem_io_mutex_;
+        auto sanitize_session_id = [](const std::string& raw) -> std::string {
+            std::string out;
+            out.reserve(std::min<std::size_t>(raw.size(), 64));
+            for (unsigned char ch : raw) {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                    out.push_back(static_cast<char>(ch));
+                    if (out.size() >= 64) break;
+                }
+            }
+            return out.empty() ? "default" : out;
+        };
+        auto session_memory_path = [&](const std::string& sid) -> std::filesystem::path {
+            std::filesystem::path base = std::filesystem::path(config_.db_path).parent_path();
+            if (base.empty()) base = std::filesystem::current_path();
+            return base / "si_memory" / sanitize_session_id(sid) / "mem.md";
+        };
+        auto read_session_memory_md = [&](const std::string& sid) -> std::string {
+            std::lock_guard<std::mutex> lk(mem_io_mutex_);
+            const auto p = session_memory_path(sid);
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(p, ec)) return {};
+            std::ifstream ifs(p, std::ios::binary);
+            if (!ifs.is_open()) return {};
+            std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+            if (content.size() > 32768) content.resize(32768);
+            return content;
+        };
+        auto write_session_memory_md = [&](const std::string& sid, const std::string& content) -> bool {
+            std::lock_guard<std::mutex> lk(mem_io_mutex_);
+            const auto p = session_memory_path(sid);
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
+            if (ec) return false;
+            std::string clipped = content;
+            if (clipped.size() > 65536) clipped.resize(65536);
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) return false;
+            ofs.write(clipped.data(), static_cast<std::streamsize>(clipped.size()));
+            return ofs.good();
+        };
+        auto delete_session_memory_md = [&](const std::string& sid) -> bool {
+            std::lock_guard<std::mutex> lk(mem_io_mutex_);
+            const auto p = session_memory_path(sid);
+            std::error_code ec;
+            std::filesystem::remove(p, ec);
+            std::filesystem::remove(p.parent_path(), ec);
+            return true;
+        };
+        auto append_session_memory_entry = [&](const std::string& sid,
+                                               const std::string& user_q,
+                                               const std::string& assistant_ans,
+                                               const std::vector<ssa::ExecutedActionRecord>& actions) {
+            std::lock_guard<std::mutex> lk(mem_io_mutex_);
+            const auto p = session_memory_path(sid);
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
+            if (ec) return;
+            std::string existing;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                std::ifstream ifs(p, std::ios::binary);
+                if (ifs.is_open()) {
+                    existing.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                }
+            }
+            if (existing.empty()) {
+                existing = "# SI Session Memory (`" + sanitize_session_id(sid) + "`)\n\n"
+                           "## Pinned Notes\n"
+                           "<!-- Permanent facts, preferences, or constraints for this chat. -->\n\n"
+                           "## Conversation Log\n";
+            } else if (existing.find("## Conversation Log") == std::string::npos) {
+                existing += "\n\n## Conversation Log\n";
+            }
+
+            const std::time_t now_t = std::time(nullptr);
+            std::tm tm_buf{};
+#ifdef _WIN32
+            gmtime_s(&tm_buf, &now_t);
+#else
+            gmtime_r(&now_t, &tm_buf);
+#endif
+            char ts[32] = {};
+            std::strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M UTC", &tm_buf);
+
+            auto compact_line = [](std::string s, std::size_t max_len) {
+                for (char& c : s) {
+                    if (c == '\r' || c == '\n') c = ' ';
+                }
+                while (s.find("  ") != std::string::npos) {
+                    s.replace(s.find("  "), 2, " ");
+                }
+                if (s.size() > max_len) s = s.substr(0, max_len) + "...";
+                return s;
+            };
+
+            const std::string clean_reply = strip_think_for_history(assistant_ans);
+            std::ostringstream entry;
+            entry << "\n### " << ts << "\n";
+            entry << "- **User:** " << compact_line(user_q, 260) << "\n";
+            if (!actions.empty()) {
+                entry << "- **Actions:** ";
+                for (std::size_t i = 0; i < actions.size(); ++i) {
+                    if (i) entry << "; ";
+                    entry << "`" << actions[i].action << "` on `" << actions[i].target_node_id << "` ("
+                          << (actions[i].ok ? "ok" : "failed") << ")";
+                }
+                entry << "\n";
+            }
+            entry << "- **Summary:** " << compact_line(clean_reply, 520) << "\n";
+
+            existing += entry.str();
+
+            // Keep mem.md crisp (< 24 KB) by trimming oldest Conversation Log entries while preserving Pinned Notes
+            constexpr std::size_t kMaxMemBytes = 24576;
+            if (existing.size() > kMaxMemBytes) {
+                const std::string marker = "## Conversation Log\n";
+                const auto mpos = existing.find(marker);
+                if (mpos != std::string::npos) {
+                    const std::size_t log_start = mpos + marker.size();
+                    std::string head = existing.substr(0, log_start);
+                    std::string log_body = existing.substr(log_start);
+                    while (head.size() + log_body.size() > kMaxMemBytes) {
+                        const auto first = log_body.find("\n### ");
+                        if (first == std::string::npos) break;
+                        const auto second = log_body.find("\n### ", first + 5);
+                        if (second == std::string::npos) break;
+                        log_body.erase(0, second);
+                    }
+                    existing = head + log_body;
+                }
+            }
+
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            if (ofs.is_open()) {
+                ofs.write(existing.data(), static_cast<std::streamsize>(existing.size()));
+            }
+        };
+
         std::string session_id;
         std::string prompt_with_history;
         {
@@ -1388,6 +1697,13 @@ int MasterServer::run() {
             sess.session_id = session_id;
             sess.model_id = v.model_id;
             sess.turn_executed_actions.clear();
+
+            const std::string mem_md = read_session_memory_md(session_id);
+            std::ostringstream oss;
+            if (!mem_md.empty()) {
+                oss << "Persistent session memory (mem.md — retain facts, preferences, and prior context for this chat):\n"
+                    << "---\n" << mem_md << "\n---\n\n";
+            }
 
             if (!sess.history.empty()) {
                 constexpr std::size_t kMaxHistoryTurns = 24;
@@ -1406,7 +1722,6 @@ int MasterServer::run() {
                     used_chars += turn_chars;
                     chosen_start = i - 1;
                 }
-                std::ostringstream oss;
                 oss << "Previous conversation in this session:\n";
                 for (std::size_t i = chosen_start; i < sess.history.size(); ++i) {
                     oss << "User: " << sess.history[i].user_query << "\n"
@@ -1415,20 +1730,82 @@ int MasterServer::run() {
                 oss << "\nCurrent user request:\n" << v.query;
                 prompt_with_history = oss.str();
             } else {
-                prompt_with_history = v.query;
+                if (!mem_md.empty()) {
+                    oss << "Current user request:\n" << v.query;
+                    prompt_with_history = oss.str();
+                } else {
+                    prompt_with_history = v.query;
+                }
             }
         }
 
+        auto invoke_compute_model = [&](const std::string& prompt_text,
+                                        const std::vector<std::string>& imgs) -> ssa::SsaQueryResponse {
+            if (v.compute_node_id.empty() || v.compute_node_id == "master") {
+                auto r = ssa::stream_local_model_at(
+                    v.model_id, v.compute_runtime, v.compute_endpoint_url,
+                    ctx_arr.dump(), prompt_text, imgs, on_delta, 900);
+                r.compute_node_id = "master";
+                return r;
+            }
+            auto ep = resolve_online_target(v.compute_node_id);
+            if (!ep) {
+                return {false, v.model_id, v.compute_runtime, "",
+                        "Compute node offline: " + v.compute_node_id, v.compute_node_id};
+            }
+            auto cli = make_node_mtls_client(ep->second, config_, ep->first);
+            cli->set_connection_timeout(5, 0);
+            cli->set_read_timeout(900, 0);
+            cli->set_write_timeout(60, 0);
+            const auto gcfg = ssa::get_llm_generation_config();
+            nlohmann::json qbody = {
+                {"model_id", v.model_id},
+                {"runtime", v.compute_runtime},
+                {"endpoint_url", v.compute_endpoint_url},
+                {"telemetry_context", ctx_arr.dump()},
+                {"query", prompt_text},
+                {"images_b64", imgs},
+                {"timeout_seconds", 900},
+                {"gen_config", {{"num_ctx", gcfg.num_ctx}, {"max_tokens", gcfg.max_tokens}, {"temperature", gcfg.temperature}}}
+            };
+            auto resp = cli->Post("/node/ai/query", qbody.dump(), "application/json");
+            if (!resp) {
+                return {false, v.model_id, v.compute_runtime, "",
+                        "Failed to reach Edge-Node AI at " + ep->first, ep->first};
+            }
+            const auto rj = nlohmann::json::parse(resp->body, nullptr, false);
+            if (!rj.is_object()) {
+                return {false, v.model_id, v.compute_runtime, "",
+                        "Invalid Edge-Node AI response (HTTP " + std::to_string(resp->status) + ")", ep->first};
+            }
+            ssa::SsaQueryResponse out;
+            out.ok = rj.value("ok", resp->status == 200);
+            out.model_id = rj.value("model_id", v.model_id);
+            out.runtime = rj.value("runtime", v.compute_runtime.empty() ? "Ollama" : v.compute_runtime);
+            out.answer = rj.value("answer", "");
+            out.error = rj.value("error", "");
+            out.compute_node_id = ep->first;
+            if (out.ok && on_delta && !out.answer.empty()) {
+                on_delta("", out.answer);
+            }
+            return out;
+        };
+
         if (on_status) on_status("thinking");
-        auto ssa_res = ssa::stream_local_model(
-            v.model_id, ctx_arr.dump(), prompt_with_history, images_b64, on_delta, 900);
-        db_.append_audit_log("android_portal", "ssa_query:" + v.model_id, v.scope_node, ssa_res.ok ? "ok" : "error");
+        auto ssa_res = invoke_compute_model(prompt_with_history, images_b64);
+        db_.append_audit_log(
+            v.compute_node_id == "master" ? "android_portal" : ("mesh_brain:" + v.compute_node_id),
+            "ssa_query:" + v.model_id, v.scope_node, ssa_res.ok ? "ok" : "error");
 
         if (!ssa_res.ok) {
             return {502, {{"error", ssa_res.error}}};
         }
 
-        const bool full_access = db_.get_full_access();
+        const bool full_access =
+            v.policy_mode == "autonomous" ? true :
+            (v.policy_mode == "strict" ? false :
+            (v.policy_mode == "hybrid" ? false : db_.get_full_access()));
+        const bool is_hybrid_policy = (v.policy_mode == "hybrid");
         std::string clean_answer = ssa::strip_action_tags_preserve_think(ssa_res.answer);
 
         std::vector<ssa::ExecutedActionRecord> turn_executed;
@@ -1468,8 +1845,7 @@ int MasterServer::run() {
                 const std::string repair_prompt =
                     "Previous assistant output FAILED to execute any real tool on node '" + default_node_id +
                     "'. Do NOT claim success in plain text. Call the exact real tool now to satisfy:\n" + v.query;
-                const auto retry_res = ssa::stream_local_model(
-                    v.model_id, ctx_arr.dump(), repair_prompt, {}, on_delta, 900);
+                const auto retry_res = invoke_compute_model(repair_prompt, {});
                 if (retry_res.ok) {
                     auto retry_props = ssa::resolve_proposed_actions(
                         v.query, retry_res.answer, default_node_id, turn_executed);
@@ -1529,6 +1905,7 @@ int MasterServer::run() {
                 std::lock_guard<std::mutex> slock(ssa_mutex_);
                 ssa_sessions_[session_id].history.push_back({v.query, clean_answer});
             }
+            append_session_memory_entry(session_id, v.query, clean_answer, turn_executed);
             return {200, {
                 {"model_id", ssa_res.model_id},
                 {"runtime", ssa_res.runtime},
@@ -1552,37 +1929,138 @@ int MasterServer::run() {
             }
         }
 
-        // Restricted Mode (full_access == false): queue proposed action(s) without executing
-        if (!full_access) {
+        // Hybrid Mode (policy_mode == "hybrid"):
+        // Read-only observation actions auto-execute across the mesh (up to 4 ReAct rounds),
+        // while any mutating action (shell, write/edit/delete, kill, power) pauses for human approval!
+        auto queue_pending_actions = [&](const std::vector<ssa::ProposedAction>& to_queue) -> nlohmann::json {
             nlohmann::json queued_arr = nlohmann::json::array();
+            std::lock_guard<std::mutex> slock(ssa_mutex_);
+            const auto now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            for (const auto& p : to_queue) {
+                ssa::PendingActionRecord pend;
+                pend.action_id = "act_" + std::to_string(next_ssa_action_seq_++);
+                pend.session_id = session_id;
+                pend.compute_node_id = v.compute_node_id;
+                pend.target_node_id = p.target_node_id.empty() ? default_node_id : p.target_node_id;
+                pend.action = p.action;
+                pend.params = p.params.is_object() ? p.params : nlohmann::json::object();
+                pend.description = p.description.empty()
+                    ? ("Execute " + p.action + " on " + pend.target_node_id)
+                    : p.description;
+                pend.status = "pending";
+                pend.created_at = now_epoch;
+                pend.model_id = v.model_id;
+                pend.original_query = v.query;
+
+                queued_arr.push_back(pend.to_json());
+                pending_ssa_actions_.push_back(std::move(pend));
+            }
+            return queued_arr;
+        };
+
+        if (is_hybrid_policy) {
+            nlohmann::json pending_mut_arr = nlohmann::json::array();
+            for (int hybrid_round = 0; hybrid_round < 4 && !proposed.empty(); ++hybrid_round) {
+                std::vector<ssa::ProposedAction> read_only_batch;
+                std::vector<ssa::ProposedAction> mutating_batch;
+                for (const auto& p : proposed) {
+                    if (ssa::is_read_only_action(p.action)) read_only_batch.push_back(p);
+                    else mutating_batch.push_back(p);
+                }
+
+                if (!read_only_batch.empty()) {
+                    if (on_status) on_status("executing_tools");
+                    for (const auto& rp : read_only_batch) {
+                        std::string act_id;
+                        {
+                            std::lock_guard<std::mutex> slock(ssa_mutex_);
+                            act_id = "act_" + std::to_string(next_ssa_action_seq_++);
+                            decided_ssa_action_ids_.insert(act_id);
+                        }
+                        ssa::ProposedAction eff = rp;
+                        if (eff.target_node_id.empty()) eff.target_node_id = default_node_id;
+                        auto exec_rec = execute_action_on_node(act_id, eff, default_node_id);
+                        exec_rec.compute_node_id = v.compute_node_id;
+                        turn_executed.push_back(exec_rec);
+                        {
+                            std::lock_guard<std::mutex> slock(ssa_mutex_);
+                            recent_ssa_actions_.push_back(exec_rec);
+                            if (recent_ssa_actions_.size() > 100) recent_ssa_actions_.erase(recent_ssa_actions_.begin());
+                            ssa_sessions_[session_id].turn_executed_actions.push_back(exec_rec);
+                        }
+                    }
+                }
+
+                if (!mutating_batch.empty()) {
+                    pending_mut_arr = queue_pending_actions(mutating_batch);
+                    break;
+                }
+
+                // Feed read-only observation back to the Edge-Node / Master Brain!
+                if (on_status) on_status("react_observation");
+                std::ostringstream obs;
+                obs << "Original user request:\n" << v.query << "\n\n[Tool Observation]\n";
+                for (const auto& ex : turn_executed) {
+                    std::string snip = !ex.output.empty() ? ex.output : ex.error;
+                    if (snip.size() > 6000) snip = snip.substr(0, 6000) + "\n... (truncated)";
+                    obs << "- Action: " << ex.action << " on " << ex.target_node_id
+                        << " | ok=" << (ex.ok ? "true" : "false")
+                        << " | exit=" << ex.exit_code << "\n";
+                    if (!snip.empty()) obs << "Output:\n" << snip << "\n";
+                }
+                obs << "\nIf another tool call is strictly needed, invoke it now; otherwise answer concisely based on the observation.";
+
+                const auto obs_res = invoke_compute_model(obs.str(), {});
+                if (!obs_res.ok) break;
+                clean_answer = ssa::strip_action_tags_preserve_think(obs_res.answer);
+                proposed = ssa::resolve_proposed_actions("__react_continuation__", obs_res.answer, default_node_id, turn_executed);
+                for (auto& np : proposed) {
+                    if (v.canonical_scope_node != "all") np.target_node_id = v.canonical_scope_node;
+                    else if (np.target_node_id.empty()) np.target_node_id = default_node_id;
+                }
+            }
+
+            nlohmann::json exec_arr = nlohmann::json::array();
+            for (const auto& e : turn_executed) exec_arr.push_back(e.to_json());
+            const bool has_pending = !pending_mut_arr.empty();
+            if (has_pending && clean_answer.empty()) {
+                clean_answer = "Hibrit mod: okuma/gozlem tamamlandi; hedef makinede degisiklik yapacak eylem onayinizi bekliyor.";
+            }
+            clean_answer = ensure_think_block(clean_answer, {}, turn_executed);
             {
                 std::lock_guard<std::mutex> slock(ssa_mutex_);
-                const auto now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
-                    std::chrono::system_clock::now().time_since_epoch()).count();
-                for (const auto& p : proposed) {
-                    ssa::PendingActionRecord pend;
-                    pend.action_id = "act_" + std::to_string(next_ssa_action_seq_++);
-                    pend.session_id = session_id;
-                    pend.target_node_id = p.target_node_id.empty() ? default_node_id : p.target_node_id;
-                    pend.action = p.action;
-                    pend.params = p.params.is_object() ? p.params : nlohmann::json::object();
-                    pend.description = p.description.empty()
-                        ? ("Execute " + p.action + " on " + pend.target_node_id)
-                        : p.description;
-                    pend.status = "pending";
-                    pend.created_at = now_epoch;
-                    pend.model_id = v.model_id;
-                    pend.original_query = v.query;
+                ssa_sessions_[session_id].history.push_back({v.query, clean_answer});
+            }
+            append_session_memory_entry(session_id, v.query, clean_answer, turn_executed);
+            return {200, {
+                {"compute_node_id", v.compute_node_id},
+                {"target_node_id", default_node_id},
+                {"model_id", ssa_res.model_id},
+                {"runtime", ssa_res.runtime},
+                {"session_id", session_id},
+                {"status", has_pending ? "awaiting_approval" : "completed"},
+                {"full_access", false},
+                {"requires_approval", has_pending},
+                {"answer", clean_answer},
+                {"pending_actions", std::move(pending_mut_arr)},
+                {"executed_actions", std::move(exec_arr)}
+            }};
+        }
 
-                    queued_arr.push_back(pend.to_json());
-                    pending_ssa_actions_.push_back(std::move(pend));
-                }
+        // Restricted Mode (full_access == false): queue proposed action(s) without executing
+        if (!full_access) {
+            nlohmann::json queued_arr = queue_pending_actions(proposed);
+            {
+                std::lock_guard<std::mutex> slock(ssa_mutex_);
                 clean_answer = "Kısıtlı mod aktif: önerilen eylem yürütülmeden önce onayınızı bekliyor.";
                 clean_answer = ensure_think_block(clean_answer, proposed, turn_executed);
                 ssa_sessions_[session_id].history.push_back({v.query, clean_answer});
             }
 
             return {200, {
+                {"compute_node_id", v.compute_node_id},
+                {"target_node_id", default_node_id},
                 {"model_id", ssa_res.model_id},
                 {"runtime", ssa_res.runtime},
                 {"session_id", session_id},
@@ -1609,6 +2087,7 @@ int MasterServer::run() {
                 ssa::ProposedAction eff = p;
                 if (eff.target_node_id.empty()) eff.target_node_id = default_node_id;
                 auto exec_rec = execute_action_on_node(act_id, eff, default_node_id);
+                exec_rec.compute_node_id = v.compute_node_id;
                 turn_executed.push_back(exec_rec);
                 {
                     std::lock_guard<std::mutex> slock(ssa_mutex_);
@@ -1641,8 +2120,7 @@ int MasterServer::run() {
                 obs << "\nIf another tool call is strictly needed, invoke it now; "
                     << "otherwise answer concisely based strictly on the observation above.";
 
-                const auto obs_res = ssa::stream_local_model(
-                    v.model_id, ctx_arr.dump(), obs.str(), {}, on_delta, 900);
+                const auto obs_res = invoke_compute_model(obs.str(), {});
                 if (!obs_res.ok) break;
 
                 clean_answer = ssa::strip_action_tags_preserve_think(obs_res.answer);
@@ -1665,6 +2143,7 @@ int MasterServer::run() {
                         eff.target_node_id = default_node_id;
                     }
                     auto exec_rec = execute_action_on_node(act_id, eff, default_node_id);
+                    exec_rec.compute_node_id = v.compute_node_id;
                     turn_executed.push_back(exec_rec);
                     {
                         std::lock_guard<std::mutex> slock(ssa_mutex_);
@@ -1748,6 +2227,7 @@ int MasterServer::run() {
             std::lock_guard<std::mutex> slock(ssa_mutex_);
             ssa_sessions_[session_id].history.push_back({v.query, clean_answer});
         }
+        append_session_memory_entry(session_id, v.query, clean_answer, turn_executed);
 
         return {200, {
             {"model_id", ssa_res.model_id},
@@ -2938,10 +3418,11 @@ int MasterServer::run() {
             }
         }
 
-        const auto reg = db_.register_or_update_node(node, license_.max_nodes);
+        const int base_nodes = std::max(16, license_.max_nodes);
+        const auto reg = db_.register_or_update_node(node, 0);
         if (reg == storage::NodeRegisterResult::LicenseQuotaExceeded) {
             db_.append_audit_log(node.node_id, "node_register", "master", "rejected_max_nodes");
-            send_json(res, 403, {{"error", "License max_nodes quota exceeded"}});
+            send_json(res, 403, {{"error", "Node capacity limit reached"}});
             return;
         }
         if (reg == storage::NodeRegisterResult::DbError) {
@@ -2958,12 +3439,20 @@ int MasterServer::run() {
         }
 
         db_.append_audit_log(node.node_id, "node_register", "master", "ok");
-        nlohmann::json reg_resp = {{"status", "registered"}, {"max_nodes", license_.max_nodes}};
+        nlohmann::json reg_resp = {
+            {"status", "registered"},
+            {"base_nodes", base_nodes},
+            {"max_nodes", 0},
+            {"unlimited_nodes", true}
+        };
         if (auto pdev = db_.get_paired_device()) {
             reg_resp["paired_device_pubkey_pem"] = pdev->device_public_key_pem;
         }
         if (auto ide_pub = db_.get_ide_public_key()) {
             reg_resp["ide_pubkey_pem"] = *ide_pub;
+        }
+        if (webui_signer_keypair_) {
+            reg_resp["webui_pubkey_pem"] = webui_signer_keypair_->public_pem;
         }
         send_json(res, 200, reg_resp);
     });
@@ -3073,7 +3562,7 @@ int MasterServer::run() {
 
         db_.register_or_update_node(
             storage::NodeRecord{snap.node_id, snap.hostname, snap.ip, snap.role, "online", "mTLS-X509", snap.last_sync, snap.mac_address},
-            license_.max_nodes);
+            0);
 
         {
             std::lock_guard<std::mutex> lock(telemetry_mutex_);
@@ -3087,6 +3576,9 @@ int MasterServer::run() {
         }
         if (auto ide_pub = db_.get_ide_public_key()) {
             tel_resp["ide_pubkey_pem"] = *ide_pub;
+        }
+        if (webui_signer_keypair_) {
+            tel_resp["webui_pubkey_pem"] = webui_signer_keypair_->public_pem;
         }
         send_json(res, 200, tel_resp);
     });
@@ -3135,6 +3627,9 @@ int MasterServer::run() {
             sync_body["ide_pubkey_pem"] = *ide_pub;
         } else {
             sync_body["ide_pubkey_pem"] = "";
+        }
+        if (webui_signer_keypair_) {
+            sync_body["webui_pubkey_pem"] = webui_signer_keypair_->public_pem;
         }
         auto sync_cli = make_node_mtls_client(control_url, config_);
         sync_cli->set_read_timeout(4, 0);
@@ -3265,6 +3760,950 @@ int MasterServer::run() {
         res.set_content(node_res->body, "application/json");
     });
 
+    std::atomic<bool> webui_stop{false};
+    std::thread webui_thread;
+    if (config_.enable_webui && config_.webui_port > 0) {
+        WebUiConfig wcfg;
+        wcfg.bind_host = config_.webui_bind_host;
+        wcfg.port = config_.webui_port;
+        wcfg.access_token = config_.webui_token;
+        wcfg.webui_dir = config_.webui_dir;
+        wcfg.tls_cert_path = config_.server_cert_path;
+        wcfg.tls_key_path = config_.server_key_path;
+
+        WebUiCallbacks wcb;
+        wcb.get_mesh_status = [&]() -> nlohmann::json {
+            const auto net_id = detect_local_network_identity();
+            const auto pdev = db_.get_paired_device();
+            return {
+                {"ok", true},
+                {"version", MASS_VERSION_TAG},
+                {"machine_id", machine_id_},
+                {"base_nodes", std::max(16, license_.max_nodes)},
+                {"max_nodes", 0},
+                {"unlimited_nodes", true},
+                {"active_nodes", db_.count_active_nodes()},
+                {"full_access", db_.get_full_access()},
+                {"paired_device", pdev.has_value()},
+                {"master_hostname", net_id.hostname},
+                {"master_ip", net_id.ip_address},
+                {"master_mac", net_id.mac_address},
+                {"webui_bind", config_.webui_bind_host},
+                {"webui_port", config_.webui_port}
+            };
+        };
+        wcb.list_nodes = [&]() -> nlohmann::json {
+            db_.mark_stale_nodes_offline(20);
+            const auto rows = db_.list_nodes();
+            nlohmann::json arr = nlohmann::json::array();
+            std::lock_guard<std::mutex> lock(telemetry_mutex_);
+            for (const auto& r : rows) {
+                const bool online = is_node_online_locked(r.node_id);
+                std::string mac = r.mac_address;
+                if (auto it = live_telemetry_.find(r.node_id);
+                    online && it != live_telemetry_.end() && !it->second.mac_address.empty()) {
+                    mac = it->second.mac_address;
+                }
+                nlohmann::json item = {
+                    {"node_id", r.node_id},
+                    {"hostname", r.hostname},
+                    {"ip", r.ip},
+                    {"role", r.role},
+                    {"online", online},
+                    {"status", online ? "online" : "offline"},
+                    {"last_seen", r.last_seen},
+                    {"mac_address", mac}
+                };
+                if (auto it = live_telemetry_.find(r.node_id); it != live_telemetry_.end() && online) {
+                    const auto& t = it->second;
+                    item["cpu_percent"]       = t.cpu_percent;
+                    item["cpu_temp_c"]        = t.cpu_temp_c;
+                    item["gpu_percent"]       = t.gpu_percent;
+                    item["gpu_temp_c"]        = t.gpu_temp_c;
+                    item["gpu_vram_used_gb"]  = t.gpu_vram_used_gb;
+                    item["gpu_vram_total_gb"] = t.gpu_vram_total_gb;
+                    item["gpu_name"]          = t.gpu_name;
+                    item["ram_used_gb"]       = t.ram_used_gb;
+                    item["ram_total_gb"]      = t.ram_total_gb;
+                    item["disk_used_gb"]      = t.disk_used_gb;
+                    item["disk_total_gb"]     = t.disk_total_gb;
+                    item["uptime"]            = t.uptime;
+                    item["os_info"]           = t.os_info;
+                    item["platform"]          = t.platform;
+                    item["username"]          = t.username;
+                    item["home_dir"]          = t.home_dir;
+                    item["desktop_dir"]       = t.desktop_dir;
+                    item["last_sync"]         = t.last_sync;
+                    item["si_status"] = {
+                        {"ollama_online", t.si_info.ollama_online},
+                        {"state", t.si_info.state},
+                        {"loaded_model", t.si_info.loaded_model},
+                        {"vram_used_gb", t.si_info.vram_used_gb},
+                        {"available_models_count", t.si_info.available_models_count},
+                        {"inference_gpu_percent", t.si_info.inference_gpu_percent},
+                        {"inference_gpu_temp_c", t.si_info.inference_gpu_temp_c}
+                    };
+                    nlohmann::json gpus_j = nlohmann::json::array();
+                    for (const auto& g : t.gpus) {
+                        gpus_j.push_back({
+                            {"name", g.name}, {"kind", g.kind}, {"util_percent", g.util_percent},
+                            {"temp_c", g.temp_c}, {"vram_used_gb", g.vram_used_gb}, {"vram_total_gb", g.vram_total_gb}
+                        });
+                    }
+                    nlohmann::json disks_j = nlohmann::json::array();
+                    for (const auto& d : t.disks) {
+                        disks_j.push_back({
+                            {"device", d.device}, {"mount", d.mount}, {"used_gb", d.used_gb},
+                            {"total_gb", d.total_gb}, {"percent", d.percent}
+                        });
+                    }
+                    nlohmann::json ports_j = nlohmann::json::array();
+                    for (const auto& p : t.network_ports) {
+                        ports_j.push_back({{"name", p.name}, {"detail", p.detail}, {"active", p.active}});
+                    }
+                    item["gpus"] = std::move(gpus_j);
+                    item["disks"] = std::move(disks_j);
+                    item["network_ports"] = std::move(ports_j);
+                } else {
+                    item["cpu_percent"]       = 0.0;
+                    item["cpu_temp_c"]        = 0.0;
+                    item["gpu_percent"]       = 0.0;
+                    item["gpu_temp_c"]        = 0.0;
+                    item["gpu_vram_used_gb"]  = 0.0;
+                    item["gpu_vram_total_gb"] = 0.0;
+                    item["gpu_name"]          = "N/A";
+                    item["ram_used_gb"]       = 0.0;
+                    item["ram_total_gb"]      = 0.0;
+                    item["disk_used_gb"]      = 0.0;
+                    item["disk_total_gb"]     = 0.0;
+                    item["uptime"]            = 0;
+                    item["last_sync"]         = r.last_seen;
+                    item["gpus"]              = nlohmann::json::array();
+                    item["disks"]             = nlohmann::json::array();
+                    item["network_ports"]     = nlohmann::json::array();
+                    item["si_status"] = {
+                        {"ollama_online", false},
+                        {"state", "offline"},
+                        {"loaded_model", ""},
+                        {"vram_used_gb", 0.0},
+                        {"available_models_count", 0},
+                        {"inference_gpu_percent", 0.0},
+                        {"inference_gpu_temp_c", 0.0}
+                    };
+                }
+                arr.push_back(std::move(item));
+            }
+            return {{"ok", true}, {"nodes", std::move(arr)}};
+        };
+        wcb.delete_node = [&](const std::string& node_id) -> std::pair<int, nlohmann::json> {
+            const bool db_deleted = db_.delete_node(node_id);
+            bool mem_deleted = false;
+            {
+                std::lock_guard<std::mutex> lock(telemetry_mutex_);
+                mem_deleted = (live_telemetry_.erase(node_id) > 0) || mem_deleted;
+                mem_deleted = (node_control_urls_.erase(node_id) > 0) || mem_deleted;
+                mem_deleted = (node_last_heartbeat_.erase(node_id) > 0) || mem_deleted;
+            }
+            if (!db_deleted && !mem_deleted) {
+                return {404, {{"ok", false}, {"error", "Unknown node_id: " + node_id}}};
+            }
+            db_.append_audit_log("master_webui", "node_delete", node_id, "ok");
+            return {200, {{"ok", true}, {"deleted_node_id", node_id}}};
+        };
+        wcb.list_mesh_models = [&]() -> nlohmann::json {
+            const auto models = discover_mesh_models();
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& m : models) {
+                arr.push_back({
+                    {"id", m.id},
+                    {"name", m.name},
+                    {"runtime", m.runtime},
+                    {"quant", m.quant},
+                    {"context_window", m.context_window},
+                    {"running", m.running},
+                    {"vram_gb", m.vram_gb},
+                    {"status", m.status},
+                    {"endpoint_url", m.endpoint_url},
+                    {"compute_node_id", m.compute_node_id},
+                    {"compute_hostname", m.compute_hostname}
+                });
+            }
+            return {{"ok", true}, {"models", std::move(arr)}};
+        };
+        wcb.run_mesh_query = [&](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
+            nlohmann::json norm = body;
+            if (!norm.contains("policy_mode") || !norm["policy_mode"].is_string() ||
+                norm["policy_mode"].get<std::string>().empty()) {
+                norm["policy_mode"] = "hybrid";
+            }
+            const auto v = validate_ssa_request(norm.dump());
+            if (!v.ok) return {v.err_status, v.err_body};
+            return run_ssa_turn(v, nullptr, nullptr);
+        };
+        wcb.get_session_memory = [&](const std::string& sid) -> nlohmann::json {
+            auto safe_id = [](const std::string& raw) -> std::string {
+                std::string out;
+                for (unsigned char ch : raw) {
+                    if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                        out.push_back(static_cast<char>(ch));
+                        if (out.size() >= 64) break;
+                    }
+                }
+                return out.empty() ? "default" : out;
+            }(sid);
+            std::filesystem::path base = std::filesystem::path(config_.db_path).parent_path();
+            if (base.empty()) base = std::filesystem::current_path();
+            const auto p = base / "si_memory" / safe_id / "mem.md";
+            std::string content;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                std::ifstream ifs(p, std::ios::binary);
+                if (ifs.is_open()) {
+                    content.assign((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+                }
+            }
+            return {
+                {"ok", true},
+                {"session_id", safe_id},
+                {"filename", "mem.md"},
+                {"exists", !content.empty()},
+                {"bytes", content.size()},
+                {"content", content}
+            };
+        };
+        wcb.save_session_memory = [&](const std::string& sid, const std::string& content) -> std::pair<int, nlohmann::json> {
+            std::string safe_id;
+            for (unsigned char ch : sid) {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                    safe_id.push_back(static_cast<char>(ch));
+                    if (safe_id.size() >= 64) break;
+                }
+            }
+            if (safe_id.empty()) safe_id = "default";
+            std::filesystem::path base = std::filesystem::path(config_.db_path).parent_path();
+            if (base.empty()) base = std::filesystem::current_path();
+            const auto p = base / "si_memory" / safe_id / "mem.md";
+            std::error_code ec;
+            std::filesystem::create_directories(p.parent_path(), ec);
+            if (ec) return {500, {{"ok", false}, {"error", "Failed to create memory directory"}}};
+            std::string clipped = content.size() > 65536 ? content.substr(0, 65536) : content;
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) return {500, {{"ok", false}, {"error", "Failed to write mem.md"}}};
+            ofs.write(clipped.data(), static_cast<std::streamsize>(clipped.size()));
+            return {200, {{"ok", true}, {"session_id", safe_id}, {"bytes", clipped.size()}}};
+        };
+        wcb.delete_session_memory = [&](const std::string& sid) -> std::pair<int, nlohmann::json> {
+            std::string safe_id;
+            for (unsigned char ch : sid) {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                    (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') {
+                    safe_id.push_back(static_cast<char>(ch));
+                    if (safe_id.size() >= 64) break;
+                }
+            }
+            if (safe_id.empty()) safe_id = "default";
+            std::filesystem::path base = std::filesystem::path(config_.db_path).parent_path();
+            if (base.empty()) base = std::filesystem::current_path();
+            const auto p = base / "si_memory" / safe_id / "mem.md";
+            std::error_code ec;
+            std::filesystem::remove(p, ec);
+            std::filesystem::remove(p.parent_path(), ec);
+            {
+                std::lock_guard<std::mutex> slock(ssa_mutex_);
+                ssa_sessions_.erase(sid);
+                ssa_sessions_.erase(safe_id);
+            }
+            return {200, {{"ok", true}, {"session_id", safe_id}}};
+        };
+        wcb.list_approvals = [&]() -> nlohmann::json {
+            std::lock_guard<std::mutex> slock(ssa_mutex_);
+            nlohmann::json pend_arr = nlohmann::json::array();
+            nlohmann::json rec_arr = nlohmann::json::array();
+            for (const auto& p : pending_ssa_actions_) pend_arr.push_back(p.to_json());
+            for (auto it = recent_ssa_actions_.rbegin(); it != recent_ssa_actions_.rend(); ++it) {
+                rec_arr.push_back(it->to_json());
+            }
+            return {
+                {"ok", true},
+                {"full_access", db_.get_full_access()},
+                {"pending_actions", std::move(pend_arr)},
+                {"recent_actions", std::move(rec_arr)}
+            };
+        };
+        wcb.decide_approval = [&](const std::string& action_id, bool approve) -> std::pair<int, nlohmann::json> {
+            ssa::PendingActionRecord target_pending;
+            {
+                std::lock_guard<std::mutex> slock(ssa_mutex_);
+                auto it = std::find_if(
+                    pending_ssa_actions_.begin(), pending_ssa_actions_.end(),
+                    [&](const ssa::PendingActionRecord& item) { return item.action_id == action_id; });
+                if (it == pending_ssa_actions_.end()) {
+                    return {404, {{"ok", false}, {"error", "Pending action not found: " + action_id}}};
+                }
+                target_pending = *it;
+                pending_ssa_actions_.erase(it);
+                decided_ssa_action_ids_.insert(action_id);
+            }
+            if (!approve) {
+                db_.append_audit_log("master_webui", "ssa_reject:" + target_pending.action, target_pending.target_node_id, "rejected");
+                return {200, {{"ok", true}, {"status", "rejected"}, {"action_id", action_id}}};
+            }
+            ssa::ProposedAction to_run{
+                target_pending.target_node_id, target_pending.action,
+                target_pending.params, target_pending.description
+            };
+            auto exec_rec = execute_action_on_node(target_pending.action_id, to_run, target_pending.target_node_id);
+            exec_rec.compute_node_id = target_pending.compute_node_id;
+            {
+                std::lock_guard<std::mutex> slock(ssa_mutex_);
+                recent_ssa_actions_.push_back(exec_rec);
+                if (recent_ssa_actions_.size() > 100) recent_ssa_actions_.erase(recent_ssa_actions_.begin());
+            }
+            db_.append_audit_log("master_webui", "ssa_approve:" + target_pending.action, exec_rec.target_node_id, exec_rec.ok ? "ok" : "failed");
+            return {200, {{"ok", true}, {"status", "approved"}, {"executed_action", exec_rec.to_json()}}};
+        };
+        wcb.direct_node_action = [&](const std::string& node_id, const std::string& action, const nlohmann::json& params)
+            -> std::pair<int, nlohmann::json> {
+            if (action == "wol.wake") {
+                const auto node_rec = db_.get_node(node_id);
+                const std::string mac = params.value("mac_address", node_rec ? node_rec->mac_address : "");
+                const std::string ip_hint = node_rec ? node_rec->ip : "";
+                if (mac.empty()) return {400, {{"ok", false}, {"error", "No MAC address recorded for " + node_id}}};
+                const bool sent = send_wol_magic_packet(mac, ip_hint);
+                db_.append_audit_log("master_webui", "wol_wake:" + mac, node_id, sent ? "ok" : "failed");
+                return {sent ? 200 : 500, {{"ok", sent}, {"summary", sent ? ("Wake-on-LAN packet sent to " + mac) : "Wake-on-LAN broadcast failed"}}};
+            }
+            auto target = resolve_online_target(node_id);
+            if (!target) {
+                return {404, {{"ok", false}, {"error", "Target node '" + node_id + "' is offline or not registered"}}};
+            }
+            auto node_cli = make_node_mtls_client(target->second, config_, target->first);
+            node_cli->set_read_timeout(120, 0);
+            node_cli->set_write_timeout(60, 0);
+            const nlohmann::json act_req = {{"action", action}, {"params", params.is_object() ? params : nlohmann::json::object()}};
+            httplib::Headers hdrs = make_webui_cmd_sig_headers(target->first, action, act_req["params"]);
+            auto node_res = node_cli->Post("/node/action", hdrs, act_req.dump(), "application/json");
+            if (node_res && node_res->status == 401 && webui_signer_keypair_ &&
+                node_res->body.find("No trusted signer public key") != std::string::npos) {
+                sync_webui_signer_to_node(target->second, target->first);
+                hdrs = make_webui_cmd_sig_headers(target->first, action, act_req["params"]);
+                node_res = node_cli->Post("/node/action", hdrs, act_req.dump(), "application/json");
+            }
+            const std::string detail = (action == "shell.exec")
+                ? ("direct:shell.exec:" + auth::mask_sensitive_command_for_audit(params.value("command", "")))
+                : ("direct:" + action);
+            if (!node_res) {
+                db_.append_audit_log("master_webui", detail, target->first, "transport_error");
+                return {502, {{"ok", false}, {"error", "Failed to reach target node over mTLS"}}};
+            }
+            auto parsed = nlohmann::json::parse(node_res->body, nullptr, false);
+            if (!parsed.is_object()) {
+                db_.append_audit_log("master_webui", detail, target->first, "malformed");
+                return {502, {{"ok", false}, {"error", "Malformed action response from node"}}};
+            }
+            parsed["target_node_id"] = target->first;
+            const bool act_ok = (node_res->status == 200) && parsed.value("ok", false);
+            db_.append_audit_log("master_webui", detail, target->first, act_ok ? "ok" : "failed");
+            return {node_res->status, parsed};
+        };
+        wcb.console_exec = [&](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
+            const std::string target_node_id = body.value("target_node_id", body.value("node_id", ""));
+            const std::string command = body.value("command", "");
+            if (target_node_id.empty() || command.empty()) {
+                return {400, {{"ok", false}, {"error", "target_node_id and command are required"}}};
+            }
+            const std::string masked_cmd = auth::mask_sensitive_command_for_audit(command);
+            auto target = resolve_online_target(target_node_id);
+            if (!target) {
+                db_.append_audit_log("master_webui", "console_exec:" + masked_cmd, target_node_id, "node_offline");
+                return {404, {{"ok", false}, {"error", "Target node is offline or not connected"}}};
+            }
+            auto node_cli = make_node_mtls_client(target->second, config_, target->first);
+            node_cli->set_read_timeout(60, 0);
+
+            nlohmann::json forward = {{"command", command}};
+            std::string sudo_pw_plain;
+            crypto::SecureStringGuard sudo_guard(sudo_pw_plain);
+            if (body.contains("sudo_password") && body["sudo_password"].is_string()) {
+                sudo_pw_plain = body["sudo_password"].get<std::string>();
+                forward["sudo_password"] = sudo_pw_plain;
+            }
+            std::string forward_wire = forward.dump();
+            crypto::SecureStringGuard fwd_wire_guard(forward_wire);
+
+            httplib::Headers hdrs = make_webui_cmd_sig_headers(
+                target->first, "shell.exec", nlohmann::json{{"command", command}});
+            auto node_res = node_cli->Post("/node/exec", hdrs, forward_wire, "application/json");
+            if (node_res && node_res->status == 401 && webui_signer_keypair_ &&
+                node_res->body.find("No trusted signer public key") != std::string::npos) {
+                sync_webui_signer_to_node(target->second, target->first);
+                hdrs = make_webui_cmd_sig_headers(
+                    target->first, "shell.exec", nlohmann::json{{"command", command}});
+                node_res = node_cli->Post("/node/exec", hdrs, forward_wire, "application/json");
+            }
+            crypto::secure_zero_string(forward_wire);
+            crypto::secure_zero_string(sudo_pw_plain);
+
+            db_.append_audit_log(
+                "master_webui", "console_exec:" + masked_cmd, target->first,
+                (node_res && node_res->status == 200) ? "ok" : "failed");
+            if (!node_res) {
+                return {502, {{"ok", false}, {"error", "Failed to reach target node over mTLS"}}};
+            }
+            auto parsed = nlohmann::json::parse(node_res->body, nullptr, false);
+            if (!parsed.is_object()) {
+                return {node_res->status, {{"ok", false}, {"error", "Malformed node console response"}}};
+            }
+            parsed["ok"] = (node_res->status == 200);
+            return {node_res->status, parsed};
+        };
+        wcb.get_node_monitors = [&](const std::string& node_id) -> std::pair<int, nlohmann::json> {
+            auto ep = resolve_online_target(node_id);
+            if (!ep) return {404, {{"ok", false}, {"error", "Node offline: " + node_id}}};
+            auto cli = make_node_mtls_client(ep->second, config_, ep->first);
+            cli->set_connection_timeout(3, 0);
+            cli->set_read_timeout(8, 0);
+            if (auto mr = cli->Get("/node/desktop/monitors"); mr && mr->status == 200) {
+                auto mj = nlohmann::json::parse(mr->body, nullptr, false);
+                if (mj.is_object()) {
+                    mj["ok"] = true;
+                    return {200, mj};
+                }
+            }
+            return {502, {{"ok", false}, {"error", "Failed to query monitors from " + ep->first}}};
+        };
+        wcb.get_node_screenshot = [&](const std::string& node_id, int quality, int monitor) -> std::pair<int, nlohmann::json> {
+            auto ep = resolve_online_target(node_id);
+            if (!ep) return {404, {{"ok", false}, {"error", "Node offline: " + node_id}}};
+            auto cli = make_node_mtls_client(ep->second, config_, ep->first);
+            cli->set_connection_timeout(3, 0);
+            cli->set_read_timeout(8, 0);
+            const std::string path = "/node/desktop/frame?quality=" + std::to_string(quality) +
+                "&monitor=" + std::to_string(monitor) + "&format=json";
+            if (auto fr = cli->Get(path); fr && fr->status == 200) {
+                const auto fj = nlohmann::json::parse(fr->body, nullptr, false);
+                if (fj.is_object()) return {200, fj};
+            }
+            return {502, {{"ok", false}, {"error", "Failed to capture frame from " + ep->first}}};
+        };
+        wcb.stream_node_desktop = [&](const httplib::Request& req, httplib::Response& res) {
+            const std::string node_id = req.get_param_value("node_id");
+            if (node_id.empty()) {
+                send_json(res, 400, {{"ok", false}, {"error", "node_id query parameter is required"}});
+                return;
+            }
+            auto ep = resolve_online_target(node_id);
+            if (!ep) {
+                send_json(res, 404, {{"ok", false}, {"error", "Target node is not connected"}});
+                return;
+            }
+            int fps = 30;
+            int quality = 75;
+            int scale = 1920;
+            int monitor = 0;
+            if (req.has_param("fps")) { try { fps = std::clamp(std::stoi(req.get_param_value("fps")), 5, 60); } catch (...) {} }
+            if (req.has_param("quality")) { try { quality = std::clamp(std::stoi(req.get_param_value("quality")), 25, 96); } catch (...) {} }
+            if (req.has_param("scale")) { try { scale = std::clamp(std::stoi(req.get_param_value("scale")), 0, 3840); } catch (...) {} }
+            if (req.has_param("monitor")) { try { monitor = std::max(0, std::stoi(req.get_param_value("monitor"))); } catch (...) {} }
+            const std::string node_path =
+                "/node/desktop/stream?fps=" + std::to_string(fps) +
+                "&quality=" + std::to_string(quality) +
+                "&scale=" + std::to_string(scale) +
+                "&monitor=" + std::to_string(monitor);
+            proxy_node_desktop_stream(res, ep->second, node_path, "multipart/x-mixed-replace; boundary=massframe");
+        };
+        wcb.send_desktop_input = [&](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
+            const std::string target_node_id = body.value("target_node_id", body.value("node_id", ""));
+            if (target_node_id.empty()) {
+                return {400, {{"ok", false}, {"error", "target_node_id is required"}}};
+            }
+            auto ep = resolve_online_target(target_node_id);
+            if (!ep) {
+                return {404, {{"ok", false}, {"error", "Target node is not connected"}}};
+            }
+            static std::mutex webui_input_cli_mu;
+            static std::unordered_map<std::string, decltype(make_node_mtls_client(ep->second, config_))> webui_input_clients;
+            std::lock_guard<std::mutex> cli_lock(webui_input_cli_mu);
+            auto& node_cli = webui_input_clients[ep->second];
+            if (!node_cli) {
+                node_cli = make_node_mtls_client(ep->second, config_);
+                node_cli->set_keep_alive(true);
+                node_cli->set_read_timeout(5, 0);
+            }
+            auto node_res = node_cli->Post("/node/desktop/input", body.dump(), "application/json");
+            if (!node_res) {
+                node_cli = make_node_mtls_client(ep->second, config_);
+                node_cli->set_keep_alive(true);
+                node_cli->set_read_timeout(5, 0);
+                node_res = node_cli->Post("/node/desktop/input", body.dump(), "application/json");
+            }
+            if (!node_res) {
+                webui_input_clients.erase(ep->second);
+                return {502, {{"ok", false}, {"error", "Failed to forward desktop input over mTLS"}}};
+            }
+            const auto parsed = nlohmann::json::parse(node_res->body, nullptr, false);
+            return {node_res->status, parsed.is_object() ? parsed : nlohmann::json{{"ok", node_res->status == 200}}};
+        };
+        wcb.list_files = [&](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
+            const std::string node_id = body.value("node_id", "");
+            std::string req_path = body.value("path", "");
+            const bool include_roots = req_path.empty() || body.value("include_roots", false);
+            if (node_id.empty()) {
+                return {400, {{"ok", false}, {"error", "node_id is required"}}};
+            }
+            auto ep = resolve_online_target(node_id);
+            if (!ep) {
+                return {404, {{"ok", false}, {"error", "Target node is not connected"}}};
+            }
+            auto node_cli = make_node_mtls_client(ep->second, config_);
+            node_cli->set_read_timeout(30, 0);
+
+            nlohmann::json roots = nlohmann::json::array();
+            if (include_roots) {
+                auto r_res = node_cli->Post("/node/action", nlohmann::json({{"action", "files.roots"}}).dump(), "application/json");
+                if (r_res && r_res->status == 200) {
+                    const auto rj = nlohmann::json::parse(r_res->body, nullptr, false);
+                    if (rj.is_object() && rj.value("ok", false) && rj.contains("data") && rj["data"].is_object() &&
+                        rj["data"].contains("roots") && rj["data"]["roots"].is_array()) {
+                        roots = rj["data"]["roots"];
+                    }
+                }
+            }
+            if (req_path.empty() && !roots.empty() && roots[0].is_object()) {
+                req_path = roots[0].value("path", "");
+            }
+            if (req_path == "@roots" || req_path.empty()) {
+                return {200, {
+                    {"ok", !roots.empty()},
+                    {"node_id", ep->first},
+                    {"path", ""},
+                    {"parent_path", ""},
+                    {"roots", std::move(roots)},
+                    {"entries", nlohmann::json::array()},
+                    {"error", roots.empty() ? "No accessible root directories found on node" : ""}
+                }};
+            }
+            const auto list_res = node_cli->Post(
+                "/node/action",
+                nlohmann::json({{"action", "files.list"}, {"params", {{"path", req_path}, {"recursive", false}}}}).dump(),
+                "application/json");
+            if (!list_res) {
+                return {502, {{"ok", false}, {"error", "Failed to list directory on node over mTLS"}}};
+            }
+            const auto lj = nlohmann::json::parse(list_res->body, nullptr, false);
+            if (!lj.is_object()) {
+                return {502, {{"ok", false}, {"error", "Malformed directory listing response from node"}}};
+            }
+            const auto& data = lj.contains("data") && lj["data"].is_object() ? lj["data"] : nlohmann::json::object();
+            const std::string actual_path = data.value("path", req_path);
+            return {200, {
+                {"ok", lj.value("ok", false)},
+                {"node_id", ep->first},
+                {"path", actual_path},
+                {"parent_path", compute_remote_parent(actual_path)},
+                {"roots", std::move(roots)},
+                {"entries", data.contains("entries") && data["entries"].is_array() ? data["entries"] : nlohmann::json::array()},
+                {"truncated", data.value("truncated", false)},
+                {"error", lj.value("error", "")}
+            }};
+        };
+        wcb.download_file = [&](const httplib::Request& req, httplib::Response& res) {
+            const std::string node_id = req.get_param_value("node_id");
+            std::string remote_path;
+            if (req.has_param("path_b64")) {
+                if (auto dec = crypto::base64_decode(req.get_param_value("path_b64"))) {
+                    remote_path.assign(dec->begin(), dec->end());
+                }
+            } else if (req.has_param("path")) {
+                remote_path = req.get_param_value("path");
+            }
+            if (node_id.empty() || remote_path.empty()) {
+                send_json(res, 400, {{"ok", false}, {"error", "node_id and path_b64 (or path) are required"}});
+                return;
+            }
+            auto ep = resolve_online_target(node_id);
+            if (!ep) {
+                send_json(res, 404, {{"ok", false}, {"error", "Target node is not connected"}});
+                return;
+            }
+            auto stat_cli = make_node_mtls_client(ep->second, config_);
+            stat_cli->set_read_timeout(15, 0);
+            auto st_res = stat_cli->Post(
+                "/node/action",
+                nlohmann::json({{"action", "files.stat"}, {"params", {{"path", remote_path}}}}).dump(),
+                "application/json");
+            if (!st_res) {
+                send_json(res, 502, {{"ok", false}, {"error", "Failed to reach target node"}});
+                return;
+            }
+            const auto sj = nlohmann::json::parse(st_res->body, nullptr, false);
+            if (!sj.is_object() || !sj.value("ok", false) ||
+                !sj.contains("data") || !sj["data"].is_object() ||
+                !sj["data"].value("is_file", false)) {
+                send_json(res, 404, {{"ok", false}, {"error", sj.is_object() ? sj.value("error", "File not found") : "File not found"}});
+                return;
+            }
+            const uint64_t total_size = sj["data"].value("size", uint64_t{0});
+            std::string fname = "download.bin";
+            const auto slash = remote_path.find_last_of("/\\");
+            if (slash != std::string::npos && slash + 1 < remote_path.size()) {
+                fname = remote_path.substr(slash + 1);
+            }
+            std::string safe_fname;
+            for (char c : fname) {
+                if (c != '"' && c != '\r' && c != '\n' && c != '\\' && c != '/') safe_fname.push_back(c);
+            }
+            if (safe_fname.empty()) safe_fname = "download.bin";
+
+            db_.append_audit_log("master_webui", "file_download:" + remote_path, ep->first, "ok");
+            res.set_header("X-MASS-File-Size", std::to_string(total_size));
+            res.set_header("Content-Disposition", "attachment; filename=\"" + safe_fname + "\"");
+            if (total_size == 0) {
+                res.status = 200;
+                res.set_content(std::string{}, "application/octet-stream");
+                return;
+            }
+
+            const std::string target_url = ep->second;
+            const std::string path_b64 = b64_encode_utf8(remote_path);
+            struct WebDlRelay {
+                std::mutex mu;
+                std::condition_variable cv;
+                std::deque<std::string> chunks;
+                bool upstream_done = false;
+                bool upstream_ok = false;
+                bool client_aborted = false;
+                uint64_t bytes_received = 0;
+            };
+            auto relay = std::make_shared<WebDlRelay>();
+            auto cfg_copy = config_;
+            std::thread([relay, target_url, path_b64, total_size, cfg_copy]() {
+                auto ncli = make_node_mtls_client(target_url, cfg_copy);
+                ncli->set_connection_timeout(5, 0);
+                ncli->set_read_timeout(300, 0);
+                httplib::Request ureq;
+                ureq.method = "GET";
+                ureq.path = "/node/files/stream?offset=0";
+                ureq.headers.emplace("X-MASS-Path-B64", path_b64);
+                int st = 0;
+                ureq.response_handler = [&](const httplib::Response& r) -> bool { st = r.status; return true; };
+                ureq.content_receiver = [&](const char* data, size_t len, uint64_t, uint64_t) -> bool {
+                    if (st != 200 || len == 0) return true;
+                    std::unique_lock<std::mutex> lk(relay->mu);
+                    relay->cv.wait(lk, [&]() { return relay->client_aborted || relay->chunks.size() < 16; });
+                    if (relay->client_aborted) return false;
+                    relay->chunks.emplace_back(data, len);
+                    relay->bytes_received += static_cast<uint64_t>(len);
+                    relay->cv.notify_all();
+                    return true;
+                };
+                httplib::Response ures;
+                httplib::Error uerr = httplib::Error::Success;
+                const bool sent_ok = ncli->send(ureq, ures, uerr);
+                std::lock_guard<std::mutex> lk(relay->mu);
+                relay->upstream_ok = sent_ok && (st == 200) && (relay->bytes_received >= total_size);
+                relay->upstream_done = true;
+                relay->cv.notify_all();
+            }).detach();
+
+            auto sent_total = std::make_shared<uint64_t>(0);
+            res.status = 200;
+            res.set_content_provider(
+                static_cast<size_t>(total_size),
+                "application/octet-stream",
+                [relay, total_size, sent_total](size_t, size_t, httplib::DataSink& sink) -> bool {
+                    for (;;) {
+                        std::string next_chunk;
+                        {
+                            std::unique_lock<std::mutex> qlk(relay->mu);
+                            relay->cv.wait(qlk, [&]() {
+                                return !relay->chunks.empty() || relay->upstream_done || !sink.is_writable();
+                            });
+                            if (!sink.is_writable()) {
+                                relay->client_aborted = true;
+                                relay->cv.notify_all();
+                                return false;
+                            }
+                            if (relay->chunks.empty() && relay->upstream_done) {
+                                return relay->upstream_ok && (*sent_total == total_size);
+                            }
+                            next_chunk = std::move(relay->chunks.front());
+                            relay->chunks.pop_front();
+                            relay->cv.notify_all();
+                        }
+                        if (!sink.write(next_chunk.data(), next_chunk.size())) {
+                            std::lock_guard<std::mutex> qlk(relay->mu);
+                            relay->client_aborted = true;
+                            relay->cv.notify_all();
+                            return false;
+                        }
+                        *sent_total += static_cast<uint64_t>(next_chunk.size());
+                        if (*sent_total >= total_size) return true;
+                    }
+                },
+                [relay](bool) {
+                    std::lock_guard<std::mutex> qlk(relay->mu);
+                    relay->client_aborted = true;
+                    relay->cv.notify_all();
+                });
+        };
+        wcb.upload_file_chunk = [&](const httplib::Request& req, httplib::Response& res) {
+            const std::string node_id = req.has_param("node_id")
+                ? req.get_param_value("node_id")
+                : req.get_header_value("X-MASS-Node-Id");
+            const std::string path_b64 = req.get_header_value("X-MASS-Path-B64");
+            if (node_id.empty() || path_b64.empty()) {
+                send_json(res, 400, {{"ok", false}, {"error", "node_id and X-MASS-Path-B64 are required"}});
+                return;
+            }
+            auto dec_path = crypto::base64_decode(path_b64);
+            if (!dec_path || dec_path->empty()) {
+                send_json(res, 400, {{"ok", false}, {"error", "Invalid X-MASS-Path-B64"}});
+                return;
+            }
+            const std::string target_path(dec_path->begin(), dec_path->end());
+            auto ep = resolve_online_target(node_id);
+            if (!ep) {
+                send_json(res, 404, {{"ok", false}, {"error", "Target node is not connected"}});
+                return;
+            }
+            auto node_cli = make_node_mtls_client(ep->second, config_);
+            node_cli->set_read_timeout(120, 0);
+            node_cli->set_write_timeout(120, 0);
+            httplib::Headers fwd_hdrs = {{"X-MASS-Path-B64", path_b64}};
+            if (req.has_header("X-MASS-Offset")) fwd_hdrs.emplace("X-MASS-Offset", req.get_header_value("X-MASS-Offset"));
+            if (req.has_header("X-MASS-Truncate")) fwd_hdrs.emplace("X-MASS-Truncate", req.get_header_value("X-MASS-Truncate"));
+            if (req.has_header("X-MASS-Chunk-SHA256")) fwd_hdrs.emplace("X-MASS-Chunk-SHA256", req.get_header_value("X-MASS-Chunk-SHA256"));
+
+            auto chunk_res = node_cli->Post(
+                "/node/files/chunk", fwd_hdrs, req.body.data(), req.body.size(), "application/octet-stream");
+            if (!chunk_res) {
+                send_json(res, 502, {{"ok", false}, {"error", "Failed to forward chunk to target node"}});
+                return;
+            }
+            if (chunk_res->status != 200) {
+                res.status = chunk_res->status;
+                res.set_content(chunk_res->body, "application/json");
+                return;
+            }
+            if (req.get_header_value("X-MASS-Finalize") == "1") {
+                const std::string expected_sha = req.get_header_value("X-MASS-Expected-SHA256");
+                auto fin_res = node_cli->Post(
+                    "/node/files/finalize",
+                    nlohmann::json({{"path", target_path}, {"expected_sha256", expected_sha}}).dump(),
+                    "application/json");
+                const bool fin_ok = fin_res && fin_res->status == 200;
+                db_.append_audit_log("master_webui", "file_upload:" + target_path, ep->first, fin_ok ? "ok" : "failed");
+                if (!fin_res) {
+                    send_json(res, 502, {{"ok", false}, {"error", "Failed to finalize uploaded file"}});
+                    return;
+                }
+                res.status = fin_res->status;
+                res.set_content(fin_res->body, "application/json");
+                return;
+            }
+            res.status = 200;
+            res.set_content(chunk_res->body, "application/json");
+        };
+        wcb.list_file_transfers = [&]() -> nlohmann::json {
+            nlohmann::json arr = nlohmann::json::array();
+            std::lock_guard<std::mutex> lock(transfer_mutex_);
+            for (auto it = transfer_jobs_.rbegin(); it != transfer_jobs_.rend(); ++it) {
+                arr.push_back({
+                    {"transfer_id", it->transfer_id},
+                    {"source_node_id", it->source_node_id},
+                    {"target_node_id", it->target_node_id},
+                    {"source_path", it->source_path},
+                    {"target_path", it->target_path},
+                    {"bytes_transferred", it->bytes_transferred},
+                    {"total_bytes", it->total_bytes},
+                    {"sha256", it->sha256},
+                    {"status", it->status},
+                    {"error", it->error},
+                    {"updated_at", it->updated_at}
+                });
+            }
+            return {{"ok", true}, {"transfers", std::move(arr)}};
+        };
+        wcb.start_file_transfer = [&](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
+            FileTransferRequest xfer{
+                body.value("source_node_id", ""),
+                body.value("target_node_id", ""),
+                body.value("source_path", ""),
+                body.value("target_path", ""),
+                body.value("expected_sha256", "")
+            };
+            if (xfer.source_node_id.empty() || xfer.target_node_id.empty() ||
+                xfer.source_path.empty() || xfer.target_path.empty()) {
+                return {400, {{"ok", false}, {"error", "source_node_id, target_node_id, source_path, target_path are required"}}};
+            }
+            std::unordered_map<std::string, std::string> endpoints_copy;
+            {
+                std::lock_guard<std::mutex> lock(telemetry_mutex_);
+                for (const auto& [nid, url] : node_control_urls_) {
+                    if (is_node_online_locked(nid)) endpoints_copy[nid] = url;
+                }
+            }
+            if (endpoints_copy.find(xfer.source_node_id) == endpoints_copy.end() ||
+                endpoints_copy.find(xfer.target_node_id) == endpoints_copy.end()) {
+                return {404, {{"ok", false}, {"error", "Source or target node is offline"}}};
+            }
+            const std::string job_id = "job-" + crypto::generate_nonce_hex(6);
+            const auto now_sec = []() -> int64_t {
+                return std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count();
+            };
+            {
+                std::lock_guard<std::mutex> lock(transfer_mutex_);
+                transfer_jobs_.push_back(FileTransferJob{
+                    job_id, xfer.source_node_id, xfer.target_node_id, xfer.source_path, xfer.target_path,
+                    0, 0, "", "running", "", now_sec()
+                });
+                if (transfer_jobs_.size() > 30) transfer_jobs_.erase(transfer_jobs_.begin());
+            }
+            const auto cfg_copy = config_;
+            std::thread([this, xfer, endpoints_copy, job_id, cfg_copy, now_sec]() {
+                const auto xfer_res = execute_node_file_transfer(
+                    xfer, endpoints_copy,
+                    cfg_copy.ca_cert_path, cfg_copy.server_cert_path, cfg_copy.server_key_path,
+                    [&](uint64_t done_b, uint64_t total_b) {
+                        std::lock_guard<std::mutex> lock(transfer_mutex_);
+                        for (auto& j : transfer_jobs_) {
+                            if (j.transfer_id == job_id) {
+                                j.bytes_transferred = done_b;
+                                j.total_bytes = total_b;
+                                j.updated_at = now_sec();
+                                break;
+                            }
+                        }
+                    });
+                {
+                    std::lock_guard<std::mutex> lock(transfer_mutex_);
+                    for (auto& j : transfer_jobs_) {
+                        if (j.transfer_id == job_id) {
+                            j.status = xfer_res.ok ? "completed" : "failed";
+                            j.bytes_transferred = xfer_res.bytes_transferred;
+                            j.sha256 = xfer_res.sha256;
+                            j.error = xfer_res.error;
+                            j.updated_at = now_sec();
+                            break;
+                        }
+                    }
+                }
+                db_.append_audit_log(
+                    "master_webui",
+                    "file_transfer:" + xfer.source_path + "->" + xfer.target_path,
+                    xfer.target_node_id,
+                    xfer_res.ok ? "ok" : "failed");
+            }).detach();
+            return {200, {{"ok", true}, {"transfer_id", job_id}, {"status", "running"}}};
+        };
+        wcb.get_audit_log = [&](int limit) -> nlohmann::json {
+            const auto rows = db_.list_recent_audit_logs(limit);
+            nlohmann::json arr = nlohmann::json::array();
+            for (const auto& r : rows) {
+                arr.push_back({
+                    {"id", r.id},
+                    {"timestamp", r.created_at},
+                    {"actor", r.actor},
+                    {"action", r.action},
+                    {"target", r.target_node},
+                    {"result", r.status}
+                });
+            }
+            return {{"ok", true}, {"entries", std::move(arr)}};
+        };
+        wcb.get_ai_endpoints = [&]() -> nlohmann::json {
+            return {{"ok", true}, {"endpoints", ssa::get_custom_ai_endpoints()}};
+        };
+        wcb.set_ai_endpoints = [&](const std::vector<std::string>& eps) -> std::pair<int, nlohmann::json> {
+            ssa::set_custom_ai_endpoints(eps);
+            db_.append_audit_log("master_webui", "settings_ai_endpoints", "master", "ok");
+            return {200, {{"ok", true}, {"endpoints", ssa::get_custom_ai_endpoints()}}};
+        };
+        auto build_webui_settings = [&]() -> nlohmann::json {
+            const bool full_access = db_.get_full_access();
+            const auto lcfg = ssa::get_llm_generation_config();
+            const auto net_id = detect_local_network_identity();
+            const auto pdev = db_.get_paired_device();
+            return {
+                {"ok", true},
+                {"full_access", full_access},
+                {"policy_mode", full_access ? "full_access" : "restricted"},
+                {"llm_config", {
+                    {"num_ctx", lcfg.num_ctx},
+                    {"max_tokens", lcfg.max_tokens},
+                    {"temperature", lcfg.temperature}
+                }},
+                {"ai_endpoints", ssa::get_custom_ai_endpoints()},
+                {"master", {
+                    {"version", MASS_VERSION_TAG},
+                    {"machine_id", machine_id_},
+                    {"hostname", net_id.hostname},
+                    {"ip", net_id.ip_address},
+                    {"mac", net_id.mac_address},
+                    {"base_nodes", std::max(16, license_.max_nodes)},
+                    {"max_nodes", 0},
+                    {"unlimited_nodes", true},
+                    {"active_nodes", db_.count_active_nodes()},
+                    {"paired_device", pdev.has_value()},
+                    {"webui_bind", config_.webui_bind_host},
+                    {"webui_port", config_.webui_port}
+                }}
+            };
+        };
+        wcb.get_settings = build_webui_settings;
+        wcb.update_settings = [&, build_webui_settings](const nlohmann::json& body) -> std::pair<int, nlohmann::json> {
+            if (body.contains("full_access") && body["full_access"].is_boolean()) {
+                const bool fa = body["full_access"].get<bool>();
+                if (!db_.set_full_access(fa)) {
+                    return {500, {{"ok", false}, {"error", "Failed to persist full_access"}}};
+                }
+                db_.append_audit_log("master_webui", std::string("settings_full_access:") + (fa ? "true" : "false"), "master", "ok");
+            }
+            if (body.contains("llm_config") && body["llm_config"].is_object()) {
+                auto lcfg = ssa::get_llm_generation_config();
+                const auto& gc = body["llm_config"];
+                if (gc.contains("num_ctx") && gc["num_ctx"].is_number_integer()) {
+                    lcfg.num_ctx = std::clamp(gc["num_ctx"].get<int>(), 2048, 131072);
+                }
+                if (gc.contains("max_tokens") && gc["max_tokens"].is_number_integer()) {
+                    lcfg.max_tokens = std::clamp(gc["max_tokens"].get<int>(), 256, 32768);
+                }
+                if (gc.contains("temperature") && gc["temperature"].is_number()) {
+                    lcfg.temperature = std::clamp(gc["temperature"].get<double>(), 0.0, 2.0);
+                }
+                ssa::set_llm_generation_config(lcfg);
+                db_.append_audit_log("master_webui", "settings_llm_config", "master", "ok");
+            }
+            if (body.contains("ai_endpoints") && body["ai_endpoints"].is_array()) {
+                std::vector<std::string> eps;
+                for (const auto& item : body["ai_endpoints"]) {
+                    if (item.is_string() && !item.get<std::string>().empty()) eps.push_back(item.get<std::string>());
+                }
+                ssa::set_custom_ai_endpoints(eps);
+                db_.append_audit_log("master_webui", "settings_ai_endpoints", "master", "ok");
+            }
+            return {200, build_webui_settings()};
+        };
+
+        wcb.get_password_hash = [&]() -> std::string {
+            return db_.get_setting("webui_password_hash").value_or("");
+        };
+        wcb.set_password_hash = [&](const std::string& hash) -> bool {
+            return db_.set_setting("webui_password_hash", hash);
+        };
+        wcb.on_auth_audit = [&](const std::string& action, const std::string& status) {
+            db_.append_audit_log("master_webui", action, "master", status);
+        };
+
+        webui_thread = std::thread([wcfg, wcb, &webui_stop]() {
+            run_master_webui_server(wcfg, wcb, webui_stop);
+        });
+    }
+
     std::atomic<bool> discovery_running{true};
     std::thread discovery_thread;
     if (config_.enable_discovery) {
@@ -3283,8 +4722,10 @@ int MasterServer::run() {
               << config_.bind_host << ":" << config_.portal_port << " (TLS 1.3 ONLY)\n";
     const bool ok = portal_svr.listen(config_.bind_host, config_.portal_port);
 
+    webui_stop = true;
     discovery_running = false;
     node_svr.stop();
+    if (webui_thread.joinable()) webui_thread.join();
     if (node_thread.joinable()) node_thread.join();
     if (discovery_thread.joinable()) discovery_thread.join();
     return ok ? 0 : 1;

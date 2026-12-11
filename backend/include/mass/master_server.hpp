@@ -47,6 +47,12 @@ struct MasterConfig {
   bool enforce_node_cert_cn = true;
   std::vector<std::string> allowed_ide_cns = {"mass-ide", "mass-master",
                                               "mass-e2e-client"};
+  bool enable_webui = true;
+  std::string webui_bind_host = "127.0.0.1";
+  int webui_port = 6280;
+  std::string webui_token;
+  std::string webui_dir = "webui";
+  std::vector<std::string> ai_endpoints;
 };
 
 struct GpuInfo {
@@ -184,6 +190,7 @@ private:
   auth::NonceStore ide_nonce_store_;
   auth::NonceStore attestation_challenge_store_;
   std::optional<crypto::KeyPairPem> e2e_keypair_;
+  std::optional<crypto::KeyPairPem> webui_signer_keypair_;
   std::string master_cert_pem_;
   std::string e2e_key_sig_b64_;
   std::string trusted_attestation_roots_pem_;

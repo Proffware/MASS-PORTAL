@@ -868,7 +868,12 @@ fun MassPortalApp() {
                             }
                             val quotaObj = obj.optJSONObject("quota")
                             val quotaTxt = if (quotaObj != null) {
-                                "${quotaObj.optInt("used_nodes", 0)}/${quotaObj.optInt("max_nodes", 0)} nodes"
+                                val used = quotaObj.optInt("used_nodes", 0)
+                                val baseNodes = quotaObj.optInt("base_nodes", 16).coerceAtLeast(16)
+                                val maxNodes = quotaObj.optInt("max_nodes", 0)
+                                val unlimited = quotaObj.optBoolean("unlimited", maxNodes <= 0)
+                                if (unlimited) "$used active · Unlimited (Base $baseNodes)"
+                                else "$used/$maxNodes nodes"
                             } else "OK"
                             parseHealthFullAccess(res.body)?.let { fa ->
                                 if (!state.fullAccessSyncing && capturedSettingsEpoch == settingsMutationEpoch.get()) {

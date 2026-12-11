@@ -36,3 +36,6 @@ __pycache__/
 *.pyc
 github-release/
 *.zip
+webui_token.txt
+si_memory/
+backend/build_*/

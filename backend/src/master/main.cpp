@@ -4,6 +4,7 @@
 #include "mass/master_server.hpp"
 #include "mass/rotating_log.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -44,7 +45,7 @@ std::string read_file_str(const std::string& path) {
 } // namespace
 
 #ifndef MASS_VERSION_TAG
-#define MASS_VERSION_TAG "V5.3.0"
+#define MASS_VERSION_TAG "V6.0.0"
 #endif
 
 int main(int argc, char* argv[]) {
@@ -56,6 +57,7 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
+    bool reset_webui_password = false;
     mass::master::MasterConfig cfg;
 
     for (int i = 1; i < argc; ++i) {
@@ -91,6 +93,23 @@ int main(int argc, char* argv[]) {
         else if (arg == "--require-ide-sig") cfg.require_ide_sig = true;
         else if (arg == "--allow-unsigned-ide") cfg.require_ide_sig = false;
         else if (arg == "--allow-shared-node-cert") cfg.enforce_node_cert_cn = false;
+        else if (arg == "--disable-webui") cfg.enable_webui = false;
+        else if (arg == "--webui-port") cfg.webui_port = std::stoi(next());
+        else if (arg == "--webui-bind") cfg.webui_bind_host = next();
+        else if (arg == "--webui-token") cfg.webui_token = next();
+        else if (arg == "--webui-dir") cfg.webui_dir = next();
+        else if (arg == "--reset-webui-password") reset_webui_password = true;
+        else if (arg == "--ai-endpoints") {
+            std::string cur;
+            for (char ch : next()) {
+                if (ch == ',' || ch == ';') {
+                    if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
+        }
         else if (arg == "--allowed-ide-cns") {
             cfg.allowed_ide_cns.clear();
             std::string cur;
@@ -135,6 +154,20 @@ int main(int argc, char* argv[]) {
     }
     if (cfg.cf_access_client_id.empty()) cfg.cf_access_client_id = read_env_opt("MASS_CF_ACCESS_CLIENT_ID");
     if (cfg.cf_access_client_secret.empty()) cfg.cf_access_client_secret = read_env_opt("MASS_CF_ACCESS_CLIENT_SECRET");
+    if (read_env_opt("MASS_DISABLE_WEBUI") == "1") cfg.enable_webui = false;
+    if (const std::string wb = read_env_opt("MASS_WEBUI_BIND"); !wb.empty()) cfg.webui_bind_host = wb;
+    if (const std::string wt = read_env_opt("MASS_WEBUI_TOKEN"); !wt.empty() && cfg.webui_token.empty()) cfg.webui_token = wt;
+    if (const std::string ai_env = read_env_opt("MASS_AI_ENDPOINTS"); !ai_env.empty()) {
+        std::string cur;
+        for (char ch : ai_env) {
+            if (ch == ',' || ch == ';') {
+                if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+            } else {
+                cur.push_back(ch);
+            }
+        }
+        if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
+    }
 
     std::unique_ptr<mass::logging::RotatingFileTee> log_tee;
     if (!cfg.log_file.empty()) {
@@ -160,13 +193,18 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    std::cout << "[MASS Master " MASS_VERSION_TAG "] License verified (max_nodes=" << lic_res.payload->max_nodes
-              << ", expires_at=" << lic_res.payload->expires_at << ")\n";
+    const int base_nodes = (std::max)(16, lic_res.payload->max_nodes);
+    std::cout << "[MASS Master " MASS_VERSION_TAG "] Node capacity: unlimited (base_nodes=" << base_nodes
+              << ", valid_until=" << lic_res.payload->expires_at << ")\n";
 
     mass::storage::Database db(cfg.db_path);
     if (!db.init_schema()) {
         std::cerr << "[MASS Master " MASS_VERSION_TAG "] Failed to initialize SQLite schema at " << cfg.db_path << "\n";
         return 1;
+    }
+    if (reset_webui_password) {
+        db.delete_setting("webui_password_hash");
+        std::cout << "[MASS Master " MASS_VERSION_TAG "] WebUI Master password reset. First-time setup is enabled.\n";
     }
 
     mass::master::MasterServer server(cfg, db, *lic_res.payload, machine_id);

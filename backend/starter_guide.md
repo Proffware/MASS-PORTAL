@@ -1,4 +1,4 @@
-# MASS Portal `v5.2.0` — Getting Started Guide
+# MASS Portal `v6.0.0` — Getting Started Guide
 
 This guide walks through setting up a Master machine, pairing the Android Portal app, adding extra Linux/Raspberry Pi/Windows nodes, and handling common day-to-day administration tasks.
 
@@ -15,7 +15,7 @@ Pick one always-on machine (Linux server, Raspberry Pi, or Windows PC) to act as
   chmod +x start_mass_v3.bash && ./start_mass_v3.bash
   ```
 
-On the first run, the script asks for a friendly device name and role, builds the C++20 binaries, generates your private X.509 v3 TLS/mTLS certificates under `certs/`, creates a local offline Ed25519 `license.mass` via `mass_keygen` (self-signed, no phone-home or paywall; encodes your machine ID and configurable `--max-nodes` cap, default `16`), starts both `mass_master` and a local `mass_node`, and prints a **6-digit pairing code** valid for 60 seconds. *(The `v3` suffix in `start_mass_v3.*` / `setup_mass_node_v3.*` is kept only for backward compatibility with existing shortcuts and services; runtime version `v5.2.0` comes from `backend/VERSION`.)*
+On the first run, the script asks for a friendly device name and role, builds the C++20 binaries, generates your private X.509 v3 TLS/mTLS certificates under `certs/`, generates a local offline Ed25519 machine-binding file (base `16` capacity with unlimited node scaling), starts both `mass_master` and a local `mass_node`, and prints a **6-digit pairing code** valid for 60 seconds. *(The `v3` suffix in `start_mass_v3.*` / `setup_mass_node_v3.*` is kept only for backward compatibility with existing shortcuts and services; runtime version comes from `backend/VERSION`.)*
 
 ## 2. Pair the Android App
 
@@ -51,16 +51,20 @@ Each node must have its own **dedicated ECDSA P-256 certificate** (`CN=<NODE_ID>
 
 The installer compiles `mass_node`, opens `:8445` on the local firewall, registers the background service (with agent-side command signature verification enabled by default), and connects back to the Master over `:8444`.
 
-## 4. Upgrading an Existing Setup (EUS v5.2.0)
+## 4. Upgrading an Existing Setup (EUS v6.0.0)
 
-If you already have an older MASS Portal setup (v2.9–v5.1.0), use the Easy Update Script from `eus/` instead of reinstalling from scratch. It automatically backs up changed files and preserves `certs/`, `license.mass`, `mass_state.db*`, `local.properties`, and `*.keystore`:
+If you already have an older MASS Portal setup (v2.9–v5.3.0), use the Easy Update Script from `eus/` instead of reinstalling from scratch. It automatically backs up changed files and preserves `certs/`, `license.mass`, `mass_state.db*`, `si_memory/`, `webui_token.txt`, `local.properties`, and `*.keystore`:
 
-- **Linux / Raspberry Pi:** `chmod +x eus/MASS_EUS_v5.2.0.sh && ./eus/MASS_EUS_v5.2.0.sh` (`--readme` prints embedded notes)
-- **Windows:** `eus\MASS_EUS_v5.2.0.bat` (`--readme` prints embedded notes)
+- **Linux / Raspberry Pi:** `chmod +x eus/MASS_EUS_v6.0.0.sh && ./eus/MASS_EUS_v6.0.0.sh` (`--readme` prints embedded notes)
+- **Windows:** `eus\MASS_EUS_v6.0.0.bat` (`--readme` prints embedded notes)
 
 Useful flags: `--check`, `--lang en|tr`, `--dir <path>`, `--android-dir <path>`, `--yes`, `--rollback`.
 
-## 5. Handy Everyday Commands
+## 5. Master WebUI Control Panel (`:6280`)
+
+When `mass_master` runs, open `http://127.0.0.1:6280` on the Master host to create your Master password (stored as PBKDF2-HMAC-SHA256) and manage nodes, Remote Desktop, Console, Files, AGI Compute Mesh (`mem.md` per chat), and Approvals directly from your browser. If you need to reset the password later, start `mass_master` once with `--reset-webui-password` (or sign in with the fallback token in `webui_token.txt`).
+
+## 6. Handy Everyday Commands
 
 - **Re-pair a phone (Linux):**
   ```bash

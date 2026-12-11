@@ -12,13 +12,15 @@ namespace mass::ssa {
 struct LocalModelInfo {
     std::string id;
     std::string name;
-    std::string runtime; // "Ollama" | "llama.cpp" | "vLLM"
+    std::string runtime; // "Ollama" | "llama.cpp" | "OpenAI"
     std::string quant;
     int context_window = 0;
     bool running = false;
     double vram_gb = 0.0;
     std::string status = "available"; // "running" | "available"
     std::string endpoint_url;
+    std::string compute_node_id = "master";
+    std::string compute_hostname;
 };
 
 struct SsaQueryResponse {
@@ -27,6 +29,7 @@ struct SsaQueryResponse {
     std::string runtime;
     std::string answer; // Preserves <think>...</think> reasoning blocks
     std::string error;
+    std::string compute_node_id = "master";
 };
 
 struct ProposedAction {
@@ -38,6 +41,7 @@ struct ProposedAction {
 
 struct ExecutedActionRecord {
     std::string action_id;
+    std::string compute_node_id = "master";
     std::string target_node_id;
     std::string action;
     nlohmann::json params = nlohmann::json::object();
@@ -53,6 +57,7 @@ struct ExecutedActionRecord {
 struct PendingActionRecord {
     std::string action_id;
     std::string session_id;
+    std::string compute_node_id = "master";
     std::string target_node_id;
     std::string action;
     nlohmann::json params = nlohmann::json::object();
@@ -84,20 +89,46 @@ void set_llm_generation_config(const LlmGenerationConfig& cfg);
 LlmGenerationConfig get_llm_generation_config();
 ContextCheckResult check_and_clamp_context_window(int requested_ctx);
 
+void set_custom_ai_endpoints(const std::vector<std::string>& endpoints);
+std::vector<std::string> get_custom_ai_endpoints();
+
+// Discovers local Ollama (:11434), llama.cpp (:18080 / :8080), and configured OpenAI-compatible endpoints.
 std::vector<LocalModelInfo> discover_local_models();
+
+// Returns true for non-mutating observation tools (safe for automatic execution in Hybrid mode).
+bool is_read_only_action(const std::string& action);
 
 using SsaStreamCallback =
     std::function<bool(const std::string& thinking_delta, const std::string& response_delta)>;
 
-// Local Ollama query (read timeout >= 600s); wraps separate `thinking` field in <think> tags.
+// Local Ollama / llama.cpp / OpenAI-compatible query (read timeout >= 600s).
 SsaQueryResponse query_local_model(
     const std::string& model_id,
     const std::string& telemetry_context_json,
     const std::string& user_query,
     int timeout_seconds = 900);
 
+SsaQueryResponse query_local_model_at(
+    const std::string& model_id,
+    const std::string& runtime_hint,
+    const std::string& endpoint_url,
+    const std::string& telemetry_context_json,
+    const std::string& user_query,
+    const std::vector<std::string>& images_b64 = {},
+    int timeout_seconds = 900);
+
 SsaQueryResponse stream_local_model(
     const std::string& model_id,
+    const std::string& telemetry_context_json,
+    const std::string& user_query,
+    const std::vector<std::string>& images_b64,
+    const SsaStreamCallback& on_delta,
+    int timeout_seconds = 900);
+
+SsaQueryResponse stream_local_model_at(
+    const std::string& model_id,
+    const std::string& runtime_hint,
+    const std::string& endpoint_url,
     const std::string& telemetry_context_json,
     const std::string& user_query,
     const std::vector<std::string>& images_b64,

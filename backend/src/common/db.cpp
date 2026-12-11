@@ -291,15 +291,17 @@ NodeRegisterResult Database::register_or_update_node(const NodeRecord& node, int
     }
 
     if (!already_exists) {
-        auto count_stmt = prepare(db_.get(),
-            "SELECT COUNT(*) FROM nodes WHERE (status = 'online' OR status = 'active') "
-            "AND datetime(last_seen) >= datetime('now', '-20 seconds');");
-        if (!count_stmt || sqlite3_step(count_stmt.get()) != SQLITE_ROW) {
-            return NodeRegisterResult::DbError;
-        }
-        const int active_count = sqlite3_column_int(count_stmt.get(), 0);
-        if (active_count >= max_nodes) {
-            return NodeRegisterResult::LicenseQuotaExceeded;
+        if (max_nodes > 0) {
+            auto count_stmt = prepare(db_.get(),
+                "SELECT COUNT(*) FROM nodes WHERE (status = 'online' OR status = 'active') "
+                "AND datetime(last_seen) >= datetime('now', '-20 seconds');");
+            if (!count_stmt || sqlite3_step(count_stmt.get()) != SQLITE_ROW) {
+                return NodeRegisterResult::DbError;
+            }
+            const int active_count = sqlite3_column_int(count_stmt.get(), 0);
+            if (active_count >= max_nodes) {
+                return NodeRegisterResult::LicenseQuotaExceeded;
+            }
         }
     } else if (existing_id != node.node_id) {
         // Remove stale entry for same IP+hostname under a previous node_id before upserting
@@ -497,6 +499,44 @@ bool Database::set_full_access(bool enabled) {
 
     const char* val_str = enabled ? "true" : "false";
     sqlite3_bind_text(stmt.get(), 1, val_str, -1, SQLITE_STATIC);
+    return sqlite3_step(stmt.get()) == SQLITE_DONE;
+}
+
+std::optional<std::string> Database::get_setting(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || key.empty()) return std::nullopt;
+    auto stmt = prepare(db_.get(),
+        "SELECT value FROM portal_settings WHERE key = ? LIMIT 1;");
+    if (!stmt) return std::nullopt;
+    sqlite3_bind_text(stmt.get(), 1, key.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        return col_text(stmt.get(), 0);
+    }
+    return std::nullopt;
+}
+
+bool Database::set_setting(const std::string& key, const std::string& value) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || key.empty()) return false;
+    auto stmt = prepare(db_.get(), R"SQL(
+        INSERT INTO portal_settings (key, value, updated_at)
+        VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        ON CONFLICT(key) DO UPDATE SET
+            value = excluded.value,
+            updated_at = excluded.updated_at;
+    )SQL");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt.get(), 1, key.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 2, value.c_str(), -1, SQLITE_TRANSIENT);
+    return sqlite3_step(stmt.get()) == SQLITE_DONE;
+}
+
+bool Database::delete_setting(const std::string& key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || key.empty()) return false;
+    auto stmt = prepare(db_.get(), "DELETE FROM portal_settings WHERE key = ?;");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt.get(), 1, key.c_str(), -1, SQLITE_TRANSIENT);
     return sqlite3_step(stmt.get()) == SQLITE_DONE;
 }
 

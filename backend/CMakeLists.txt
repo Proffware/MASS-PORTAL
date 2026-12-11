@@ -151,8 +151,16 @@ add_executable(mass_master
     src/master/main.cpp
     src/master/master_server.cpp
     src/master/ssa_client.cpp
+    src/master/webui_server.cpp
     src/master/file_transfer.cpp
     src/master/discovery.cpp
+)
+
+add_custom_command(TARGET mass_master POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/webui"
+        "$<TARGET_FILE_DIR:mass_master>/webui"
+    COMMENT "Copying Master WebUI assets"
 )
 
 target_link_libraries(mass_master
@@ -174,6 +182,7 @@ add_executable(mass_node
     src/node/remote_desktop.cpp
     src/node/pc_control.cpp
     src/node/node_agent.cpp
+    src/master/ssa_client.cpp
 )
 
 target_link_libraries(mass_node

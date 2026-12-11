@@ -1,12 +1,10 @@
-<img width="2720" height="1530" alt="Code_Generated_Image" src="https://github.com/user-attachments/assets/c153d6fe-9a03-4759-9e8c-d3ff8752bc0f" />
+# MASS Portal (`v6.0.0`)
 
-# MASS Portal (`v5.3.0`)
-
-MASS Portal is a self-hosted remote management and monitoring stack built for people who want direct control over their own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a Jetpack Compose Android app, providing live telemetry, a persistent remote shell, remote desktop streaming, SHA-256 verified file transfers, and an optional local LLM assistant (**SI**) backed by Ollama.
+MASS Portal is a self-hosted remote management, desktop control, and distributed local AI orchestration stack built for direct control over your own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a **Master WebUI Control Panel** (`:6280`) and a Jetpack Compose Android app — providing live telemetry, interactive remote desktop streaming, a persistent remote shell, SHA-256 verified file transfers, unlimited node scaling (Base 16), and a **Distributed AGI Compute Mesh** with per-chat persistent `mem.md` memory and full Markdown/diagram rendering.
 
 > **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
 >
-> **Upgrade Recommended (`v5.1.0` and earlier):** If you are running `v5.1.0` or older, upgrading to `v5.3.0` is recommended. Since `v5.2.0`, all four CodeQL findings are fixed (zero-shell remote desktop in `remote_desktop.cpp`, standard JCA `TrustManagerFactory`, and `AndroidKeyStore` `BiometricPrompt.CryptoObject`). `v5.3.0` adds one-file fresh install + upgrade inside **EUS** with automatic SHA-256 verified prebuilt binary/APK download and automated GitHub Releases. See [EUS_v5.3.0_README.md](EUS_v5.3.0_README.md) or run EUS with `--readme`.
+> **Upgrade Recommended (`v5.3.0` and earlier):** Upgrading to `v6.0.0` adds the full Master WebUI Control Panel (`:6280`) with PBKDF2-HMAC-SHA256 Master Password authentication, Distributed AGI Compute Mesh (Ollama, `llama.cpp`, LM Studio, vLLM/OpenAI endpoints), per-session `mem.md` memory, offline Mermaid/SVG/ASCII Markdown rendering, Warm Obsidian & Cream + Editorial Light themes, and unlimited node scaling (Base 16). See [EUS_v6.0.0_README.md](EUS_v6.0.0_README.md) or run EUS with `--readme`.
 
 ## How It Fits Together
 
@@ -15,16 +13,17 @@ A typical setup runs one **Master** host on your network and one or more **Node*
 - `backend/` — Core C++20 libraries and binaries: the Master coordinator (`:6277` Portal API, `:8444` internal mTLS), the Node agent (`:8445` mTLS), `mass-cli` for administration and per-node certificate issuance, GoogleTest unit tests, and libFuzzer targets.
 - `android/` — The Android Portal client written in Kotlin and Jetpack Compose. Signing keys stay in Android Keystore (StrongBox/TEE when available), requests are signed with ECDSA P-256, payloads are end-to-end encrypted with AES-256-GCM, and remote desktop supports H.264/MJPEG with touch input.
 - `tests/e2e/` — Isolated Python end-to-end and security regression suites.
-- `eus/` — All-in-one Easy Update & Setup Scripts (`MASS_EUS_v5.3.0.sh` / `.bat`, published with evergreen `MASS_EUS.sh` / `.bat` links on GitHub Releases) for **both** fresh installs and in-place upgrades (`v2.9–v5.2`) with automatic prebuilt binary download, SHA-256 verification, and offline source-build fallback. See [EUS_v5.3.0_README.md](EUS_v5.3.0_README.md) (also embedded via `--readme`).
+- `eus/` — All-in-one Easy Update & Setup Scripts (`MASS_EUS_v6.0.0.sh` / `.bat`, published with evergreen `MASS_EUS.sh` / `.bat` links on GitHub Releases) for **both** fresh installs and in-place upgrades (`v2.9–v5.3`) with automatic prebuilt binary download, SHA-256 verification, and offline source-build fallback. See [EUS_v6.0.0_README.md](EUS_v6.0.0_README.md) (also embedded via `--readme`).
 
 ## Ports & Network Layout
 
 | Port | Service | Scope | What It Handles |
 | :--- | :--- | :--- | :--- |
+| `6280` | `mass_master` | Localhost / LAN | Master WebUI Control Panel — PBKDF2 Master Password auth, fleet dashboard, remote desktop, console, files, system, and AGI Compute Mesh |
 | `6277` | `mass_master` | LAN / VPN | Android Portal HTTPS API — TLS 1.3, per-request 30 s ECDSA P-256 nonce auth, and CA-bound `X-MASS-E2E: v1` encryption |
 | `8444` | `mass_master` | Internal LAN only | Internal Node & IDE coordinator — TLS 1.3 mTLS with strict `CN` role and per-node identity checks |
 | `8445` | `mass_node` | Internal LAN only | Node control server — TLS 1.3 mTLS for shell sessions, file transfers, remote desktop, and system actions |
-| `11434` | Ollama *(optional)* | Localhost / LAN | Local LLM runtime used by the SI assistant |
+| `11434` / `18080` / `1234` | Local LLMs *(optional)* | Localhost / LAN | Ollama, `llama.cpp`, LM Studio, or OpenAI-compatible runtimes discovered by the AGI Compute Mesh |
 
 > **Network Exposure Note:** Ports `8444` and `8445` must stay strictly on your internal network and should never be exposed to the internet. Even for `:6277`, accessing your Master over a VPN like **Tailscale** or **WireGuard** is safer than opening ports through router port forwarding.
 
@@ -84,7 +83,7 @@ cd android
 
 You do **not** need Visual Studio, `vcpkg`, CMake, Android Studio, or a full repo clone. Download the single **EUS** file for your OS from the [latest GitHub Release](https://github.com/Proffware/MASS-PORTAL/releases/latest) — it downloads the prebuilt binaries, verifies their SHA-256 against `SHA256SUMS.txt` (falling back to embedded source compile if offline/incompatible), generates TLS certs and `license.mass`, configures autostart, downloads the Android APK, and opens one interactive control menu:
 
-- **Windows:** Double-click `MASS_EUS.bat` *(or run `MASS_EUS_v5.3.0.bat`)* — installs cleanly to `C:\MASS-Portal\backend` by default.
+- **Windows:** Double-click `MASS_EUS.bat` *(or run `MASS_EUS_v6.0.0.bat`)* — installs cleanly to `C:\MASS-Portal\backend` by default.
 - **Linux / Raspberry Pi:**
   ```bash
   chmod +x MASS_EUS.sh && ./MASS_EUS.sh
@@ -98,7 +97,7 @@ You do **not** need Visual Studio, `vcpkg`, CMake, Android Studio, or a full rep
 The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generation, local `license.mass` generation, firewall rules, and service startup, then print a 6-digit pairing code and the Master CA's SHA-256 fingerprint:
 
 > *Notes:*
-> - **About `license.mass`:** There is no phone-home, cloud activation, or paid restriction. `license.mass` is a local, offline Ed25519-signed node-quota/machine-ID file self-signed automatically by the bundled `mass_keygen` tool (`vendor_priv.pem` / `vendor_pub.pem`, default `--max-nodes 16`); you can re-sign it with any `--max-nodes` or expiry anytime.
+> - **Node Capacity:** Base capacity starts at `16` nodes with **unlimited** fleet scaling enabled (no hard cap on registered nodes). The local offline Ed25519 machine-binding file is generated automatically on first run with no phone-home or cloud activation.
 > - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v5.3.0`, read dynamically from `backend/VERSION`).
 
 - **Linux:**
@@ -133,7 +132,7 @@ Open **Settings** in the Android app, set the Master URL (`https://<MASTER_IP>:6
 ## Further Reading
 
 - [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, default protections, and known limitations
-- [EUS_v5.2.0_README.md](EUS_v5.2.0_README.md) — Detailed v5.2.0 changelog and Easy Update Script guide (also embedded in `MASS_EUS_v5.2.0.{sh,bat}`)
+- [EUS_v6.0.0_README.md](EUS_v6.0.0_README.md) — Detailed v6.0.0 changelog and Easy Update Script guide (also embedded in `MASS_EUS_v6.0.0.{sh,bat}`)
 - [backend/starter_guide.md](backend/starter_guide.md) — Step-by-step setup, pairing, and daily administration
 - [backend/README.md](backend/README.md) — Backend build options and `mass-cli` reference
 - [CHANGELOG.md](CHANGELOG.md) — Release history

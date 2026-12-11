@@ -1,12 +1,13 @@
-# MASS Backend (`v5.2.0` — Linux & Windows, C++20 / CMake)
+# MASS Backend (`v6.0.0` — Linux & Windows, C++20 / CMake)
 
-This directory contains the native C++20 server and node agent behind MASS Portal. It compiles cleanly on Linux (x86_64 and ARM64 / Raspberry Pi) and Windows (MSVC + vcpkg), providing fleet telemetry, persistent remote shells, remote desktop streaming (X11/Wayland and Win32 GDI+/SendInput), SHA-256 verified file transfers, and local LLM (**SI**) integration via Ollama.
+This directory contains the native C++20 server and node agent behind MASS Portal. It compiles cleanly on Linux (x86_64 and ARM64 / Raspberry Pi) and Windows (MSVC + vcpkg), providing fleet telemetry, unlimited node scaling (base 16), the embedded Master WebUI Control Panel (`:6280`), persistent remote shells, remote desktop streaming (X11/Wayland and Win32 GDI+/SendInput), SHA-256 verified file transfers, and Distributed AGI Mesh orchestration with per-chat `mem.md` memory across Ollama / OpenAI-compatible local LLMs.
 
 ## Ports
 
 | Port | Binary | Protocol & Role |
 | :--- | :--- | :--- |
 | `6277` | `mass_master` | Android Portal HTTPS API (TLS 1.3, ECDSA P-256 + 30 s nonce + `X-MASS-E2E: v1`) |
+| `6280` | `mass_master` | Master WebUI Control Panel (localhost HTTP / off-localhost TLS 1.3, PBKDF2 password + HttpOnly/CSRF) |
 | `8444` | `mass_master` | Internal Node & IDE Coordinator (TLS 1.3 mTLS + `CN` role isolation) |
 | `8445` | `mass_node` | Node mTLS control endpoint (shell, remote desktop, file transfers, actions) |
 | `11434` | Ollama *(optional)* | Local LLM runtime (`/api/tags`, `/api/ps`, `/api/generate`) |

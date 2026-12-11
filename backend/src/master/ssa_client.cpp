@@ -25,6 +25,59 @@ namespace {
 
 std::mutex g_gen_cfg_mutex;
 LlmGenerationConfig g_gen_cfg{};
+std::mutex g_custom_ep_mutex;
+std::vector<std::string> g_custom_ai_endpoints;
+
+struct ParsedHttpUrl {
+  bool ok = false;
+  bool is_https = false;
+  std::string host;
+  int port = 80;
+  std::string base_path;
+};
+
+ParsedHttpUrl parse_http_endpoint(const std::string &raw_url) {
+  ParsedHttpUrl out;
+  std::string s = raw_url;
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+  while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+  if (s.rfind("http://", 0) == 0) {
+    out.is_https = false;
+    out.port = 80;
+    s = s.substr(7);
+  } else if (s.rfind("https://", 0) == 0) {
+    out.is_https = true;
+    out.port = 443;
+    s = s.substr(8);
+  } else {
+    return out;
+  }
+  const auto slash = s.find('/');
+  std::string hostport = (slash == std::string::npos) ? s : s.substr(0, slash);
+  if (slash != std::string::npos) {
+    out.base_path = s.substr(slash);
+    while (!out.base_path.empty() && out.base_path.back() == '/') {
+      out.base_path.pop_back();
+    }
+  }
+  if (hostport.empty()) return out;
+  const auto colon = hostport.rfind(':');
+  if (colon != std::string::npos && hostport.find(']') == std::string::npos) {
+    out.host = hostport.substr(0, colon);
+    try {
+      const int p = std::stoi(hostport.substr(colon + 1));
+      if (p <= 0 || p > 65535) return out;
+      out.port = p;
+    } catch (...) {
+      return out;
+    }
+  } else {
+    out.host = hostport;
+  }
+  if (out.host.empty()) return out;
+  out.ok = true;
+  return out;
+}
 
 std::string to_lower_ascii(std::string s) {
   for (char &c : s) {
@@ -592,6 +645,7 @@ parse_llm_action_blocks(const std::string &llm_answer,
 
 nlohmann::json ExecutedActionRecord::to_json() const {
   return {{"action_id", action_id},
+          {"compute_node_id", compute_node_id},
           {"target_node_id", target_node_id},
           {"action", action},
           {"params", params.is_object() ? params : nlohmann::json::object()},
@@ -605,6 +659,7 @@ nlohmann::json ExecutedActionRecord::to_json() const {
 nlohmann::json PendingActionRecord::to_json() const {
   return {{"action_id", action_id},
           {"session_id", session_id},
+          {"compute_node_id", compute_node_id},
           {"target_node_id", target_node_id},
           {"action", action},
           {"params", params.is_object() ? params : nlohmann::json::object()},
@@ -1199,63 +1254,182 @@ int resolve_ollama_num_ctx() {
   return check_and_clamp_context_window(get_llm_generation_config().num_ctx).effective_ctx;
 }
 
-std::vector<LocalModelInfo> discover_local_models() {
-  std::vector<LocalModelInfo> models;
-  httplib::Client cli("127.0.0.1", 11434);
-  cli.set_connection_timeout(1, 0);
-  cli.set_read_timeout(3, 0);
-
-  std::unordered_map<std::string, double> running_vram_gb;
-  if (auto ps_res = cli.Get("/api/ps")) {
-    if (ps_res->status == 200) {
-      try {
-        auto j = nlohmann::json::parse(ps_res->body);
-        if (j.contains("models") && j["models"].is_array()) {
-          for (const auto &m : j["models"]) {
-            const std::string name = m.value("name", "");
-            const double vram_bytes = m.value("size_vram", 0.0);
-            if (!name.empty()) {
-              running_vram_gb[name] = vram_bytes / (1024.0 * 1024.0 * 1024.0);
-            }
-          }
-        }
-      } catch (...) {
-      }
+void set_custom_ai_endpoints(const std::vector<std::string> &endpoints) {
+  std::lock_guard<std::mutex> lk(g_custom_ep_mutex);
+  g_custom_ai_endpoints.clear();
+  for (const auto &ep : endpoints) {
+    if (parse_http_endpoint(ep).ok) {
+      g_custom_ai_endpoints.push_back(ep);
     }
   }
+}
 
-  if (auto tags_res = cli.Get("/api/tags")) {
-    if (tags_res->status == 200) {
-      try {
-        auto j = nlohmann::json::parse(tags_res->body);
-        if (j.contains("models") && j["models"].is_array()) {
-          for (const auto &m : j["models"]) {
-            LocalModelInfo info;
-            info.id = m.value("name", "ollama-model");
-            info.name = info.id;
-            info.runtime = "Ollama";
-            if (m.contains("details") && m["details"].is_object()) {
-              info.quant = m["details"].value("quantization_level", "unknown");
-            } else {
-              info.quant = "unknown";
-            }
-            info.context_window = resolve_ollama_num_ctx();
-            info.endpoint_url = "http://127.0.0.1:11434";
-            if (auto it = running_vram_gb.find(info.id);
-                it != running_vram_gb.end()) {
-              info.running = true;
-              info.vram_gb = it->second;
-              info.status = "running";
-            } else {
-              info.running = false;
-              info.vram_gb = 0.0;
-              info.status = "available";
-            }
-            models.push_back(std::move(info));
+std::vector<std::string> get_custom_ai_endpoints() {
+  std::lock_guard<std::mutex> lk(g_custom_ep_mutex);
+  return g_custom_ai_endpoints;
+}
+
+bool is_read_only_action(const std::string &action) {
+  static const std::array<const char *, 19> kReadOnly = {
+      "files.list",         "files.read",      "files.search",
+      "files.tail",         "files.stat",      "files.hash",
+      "files.roots",        "system.info",     "system.top",
+      "system.services",    "system.env",      "network.status",
+      "network.connections","network.ping",    "network.http_check",
+      "process.list",       "windows.list",    "desktop.monitors",
+      "clipboard.get"
+  };
+  for (const char *ro : kReadOnly) {
+    if (action == ro) return true;
+  }
+  return false;
+}
+
+std::vector<LocalModelInfo> discover_local_models() {
+  std::vector<LocalModelInfo> models;
+
+  auto probe_ollama_endpoint = [&](const std::string &endpoint_url) -> bool {
+    const auto parsed = parse_http_endpoint(endpoint_url);
+    if (!parsed.ok) return false;
+
+    auto do_get = [&](const std::string &subpath) -> std::optional<std::string> {
+      const std::string full_path = parsed.base_path + subpath;
+      if (parsed.is_https) {
+        httplib::SSLClient cli(parsed.host, parsed.port);
+        cli.set_connection_timeout(1, 500000);
+        cli.set_read_timeout(4, 0);
+        if (auto r = cli.Get(full_path); r && r->status == 200) return r->body;
+      } else {
+        httplib::Client cli(parsed.host, parsed.port);
+        cli.set_connection_timeout(1, 500000);
+        cli.set_read_timeout(4, 0);
+        if (auto r = cli.Get(full_path); r && r->status == 200) return r->body;
+      }
+      return std::nullopt;
+    };
+
+    std::unordered_map<std::string, double> running_vram_gb;
+    if (auto ps_body = do_get("/api/ps")) {
+      const auto j = nlohmann::json::parse(*ps_body, nullptr, false);
+      if (j.is_object() && j.contains("models") && j["models"].is_array()) {
+        for (const auto &m : j["models"]) {
+          const std::string name = m.value("name", "");
+          const double vram_bytes = m.value("size_vram", 0.0);
+          if (!name.empty()) {
+            running_vram_gb[name] = vram_bytes / (1024.0 * 1024.0 * 1024.0);
           }
         }
-      } catch (...) {
       }
+    }
+
+    auto tags_body = do_get("/api/tags");
+    if (!tags_body) return false;
+    const auto j = nlohmann::json::parse(*tags_body, nullptr, false);
+    if (!j.is_object() || !j.contains("models") || !j["models"].is_array()) return false;
+
+    bool added_any = false;
+    for (const auto &m : j["models"]) {
+      if (!m.is_object()) continue;
+      LocalModelInfo info;
+      info.id = m.value("name", "ollama-model");
+      info.name = info.id;
+      info.runtime = "Ollama";
+      if (m.contains("details") && m["details"].is_object()) {
+        info.quant = m["details"].value("quantization_level", "unknown");
+      } else {
+        info.quant = "unknown";
+      }
+      info.context_window = resolve_ollama_num_ctx();
+      info.endpoint_url = endpoint_url;
+      if (auto it = running_vram_gb.find(info.id); it != running_vram_gb.end()) {
+        info.running = true;
+        info.vram_gb = it->second;
+        info.status = "running";
+      } else {
+        info.running = false;
+        info.vram_gb = m.value("size", 0.0) / (1024.0 * 1024.0 * 1024.0);
+        info.status = "available";
+      }
+      models.push_back(std::move(info));
+      added_any = true;
+    }
+    return added_any;
+  };
+
+  // 1. Local Ollama (:11434)
+  probe_ollama_endpoint("http://127.0.0.1:11434");
+
+  // 2. llama.cpp (:18080, :8080), LM Studio (:1234), vLLM/OpenAI (:8000) + custom endpoints
+  auto probe_openai_compat = [&](const std::string &endpoint_url,
+                                 const std::string &default_runtime) {
+    const auto parsed = parse_http_endpoint(endpoint_url);
+    if (!parsed.ok) return;
+    auto fetch_json = [&](const std::string &subpath) -> std::optional<nlohmann::json> {
+      const std::string full_path = parsed.base_path + subpath;
+      if (parsed.is_https) {
+        httplib::SSLClient cli(parsed.host, parsed.port);
+        cli.set_connection_timeout(1, 0);
+        cli.set_read_timeout(3, 0);
+        if (auto r = cli.Get(full_path); r && r->status == 200) {
+          auto j = nlohmann::json::parse(r->body, nullptr, false);
+          if (j.is_object()) return j;
+        }
+      } else {
+        httplib::Client cli(parsed.host, parsed.port);
+        cli.set_connection_timeout(0, 600000);
+        cli.set_read_timeout(3, 0);
+        if (auto r = cli.Get(full_path); r && r->status == 200) {
+          auto j = nlohmann::json::parse(r->body, nullptr, false);
+          if (j.is_object()) return j;
+        }
+      }
+      return std::nullopt;
+    };
+
+    int detected_ctx = resolve_ollama_num_ctx();
+    std::string runtime_label = default_runtime;
+    if (auto props = fetch_json("/props")) {
+      if (props->contains("default_generation_settings") &&
+          (*props)["default_generation_settings"].is_object()) {
+        const int n_ctx = (*props)["default_generation_settings"].value("n_ctx", 0);
+        if (n_ctx > 0) detected_ctx = n_ctx;
+      }
+      runtime_label = "llama.cpp";
+    }
+
+    auto j = fetch_json("/v1/models");
+    if (!j || !j->contains("data") || !(*j)["data"].is_array()) return;
+
+    for (const auto &m : (*j)["data"]) {
+      if (!m.is_object()) continue;
+      const std::string mid = m.value("id", "");
+      if (mid.empty()) continue;
+      LocalModelInfo info;
+      info.id = mid;
+      info.name = mid;
+      info.runtime = runtime_label;
+      info.quant = m.value("owned_by", runtime_label);
+      info.context_window = detected_ctx;
+      info.running = true;
+      info.vram_gb = 0.0;
+      info.status = "running";
+      info.endpoint_url = endpoint_url;
+      models.push_back(std::move(info));
+    }
+  };
+
+  probe_openai_compat("http://127.0.0.1:18080", "llama.cpp");
+  probe_openai_compat("http://127.0.0.1:8080", "llama.cpp");
+  probe_openai_compat("http://127.0.0.1:1234", "LM Studio");
+  probe_openai_compat("http://127.0.0.1:8000", "OpenAI");
+  for (const auto &ep : get_custom_ai_endpoints()) {
+    if (ep == "http://127.0.0.1:18080" || ep == "http://127.0.0.1:8080" ||
+        ep == "http://127.0.0.1:11434" || ep == "http://127.0.0.1:1234" ||
+        ep == "http://127.0.0.1:8000") {
+      continue;
+    }
+    if (!probe_ollama_endpoint(ep)) {
+      probe_openai_compat(ep, "OpenAI");
     }
   }
 
@@ -1675,12 +1849,7 @@ SsaQueryResponse stream_local_model(
 
   const nlohmann::json tools_schema = build_ollama_tools_schema();
 
-  auto run_attempt = [&](bool with_tools, bool with_images) -> std::pair<int, SsaQueryResponse> {
-    httplib::Client cli("127.0.0.1", 11434);
-    cli.set_connection_timeout(10, 0);
-    cli.set_read_timeout(effective_timeout, 0);
-    cli.set_write_timeout(effective_timeout, 0);
-
+  auto run_attempt_at = [&](const ParsedHttpUrl &ep, bool with_tools, bool with_images) -> std::pair<int, SsaQueryResponse> {
     nlohmann::json user_msg = {{"role", "user"}, {"content", user_query}};
     if (with_images && !images_b64.empty()) {
       user_msg["images"] = images_b64;
@@ -1748,7 +1917,7 @@ SsaQueryResponse stream_local_model(
 
     httplib::Request req;
     req.method = "POST";
-    req.path = "/api/chat";
+    req.path = ep.base_path + "/api/chat";
     req.headers.emplace("Content-Type", "application/json");
     req.body = req_body.dump();
     req.response_handler = [&](const httplib::Response &r) -> bool {
@@ -1773,10 +1942,23 @@ SsaQueryResponse stream_local_model(
 
     httplib::Response res;
     httplib::Error err = httplib::Error::Success;
-    const bool ok = cli.send(req, res, err);
+    bool ok = false;
+    if (ep.is_https) {
+      httplib::SSLClient cli(ep.host, ep.port);
+      cli.set_connection_timeout(10, 0);
+      cli.set_read_timeout(effective_timeout, 0);
+      cli.set_write_timeout(effective_timeout, 0);
+      ok = cli.send(req, res, err);
+    } else {
+      httplib::Client cli(ep.host, ep.port);
+      cli.set_connection_timeout(10, 0);
+      cli.set_read_timeout(effective_timeout, 0);
+      cli.set_write_timeout(effective_timeout, 0);
+      ok = cli.send(req, res, err);
+    }
     if (!ok && !aborted_by_cb) {
       return {0, {false, model_id, "Ollama", "",
-                  "Failed to connect to local Ollama at 127.0.0.1:11434"}};
+                  "Failed to connect to Ollama at " + ep.host + ":" + std::to_string(ep.port)}};
     }
     if (resp_status != 200) {
       return {resp_status, {false, model_id, "Ollama", "",
@@ -1804,11 +1986,20 @@ SsaQueryResponse stream_local_model(
         full_response += act_xml.str();
       }
     } else if (done_reason == "length" && !aborted_by_cb) {
-      full_response += "\n\n[Uyarı: Model yanıtı max_tokens=" + std::to_string(effective_max_tokens) + " sınırında kesildi.]";
+      full_response += "\n\n[Warning: Model response reached max_tokens=" + std::to_string(effective_max_tokens) + ".]";
     }
 
     const std::string merged = format_overthinker_response(full_thinking, full_response);
     return {200, {true, model_id, "Ollama", merged, ""}};
+  };
+
+  ParsedHttpUrl default_ollama;
+  default_ollama.ok = true;
+  default_ollama.is_https = false;
+  default_ollama.host = "127.0.0.1";
+  default_ollama.port = 11434;
+  auto run_attempt = [&](bool with_tools, bool with_images) {
+    return run_attempt_at(default_ollama, with_tools, with_images);
   };
 
   const bool want_images = !images_b64.empty();
@@ -1831,12 +2022,262 @@ SsaQueryResponse stream_local_model(
   return attempt.second;
 }
 
+SsaQueryResponse stream_local_model_at(
+    const std::string &model_id,
+    const std::string &runtime_hint,
+    const std::string &endpoint_url,
+    const std::string &telemetry_context_json,
+    const std::string &user_query,
+    const std::vector<std::string> &images_b64,
+    const SsaStreamCallback &on_delta,
+    int timeout_seconds) {
+  std::string eff_runtime = runtime_hint;
+  std::string eff_endpoint = endpoint_url;
+
+  if (eff_endpoint.empty()) {
+    const auto discovered = discover_local_models();
+    for (const auto &m : discovered) {
+      if (m.id == model_id && (eff_runtime.empty() || m.runtime == eff_runtime)) {
+        eff_runtime = m.runtime;
+        eff_endpoint = m.endpoint_url;
+        break;
+      }
+    }
+  }
+
+  if (eff_endpoint.empty() || eff_endpoint == "http://127.0.0.1:11434" ||
+      eff_endpoint == "http://localhost:11434") {
+    return stream_local_model(
+        model_id, telemetry_context_json, user_query, images_b64, on_delta, timeout_seconds);
+  }
+
+  const auto parsed = parse_http_endpoint(eff_endpoint);
+  if (!parsed.ok) {
+    return {false, model_id, eff_runtime.empty() ? "OpenAI" : eff_runtime, "",
+            "Invalid OpenAI-compatible AI endpoint URL: " + eff_endpoint};
+  }
+
+  const int effective_timeout = (timeout_seconds < 600) ? 600 : timeout_seconds;
+  const LlmGenerationConfig gen_cfg = get_llm_generation_config();
+  const int effective_max_tokens = std::clamp(gen_cfg.max_tokens, 256, 65536);
+  const double effective_temp = std::clamp(gen_cfg.temperature, 0.0, 2.0);
+  const std::string runtime_label = eff_runtime.empty() ? "llama.cpp" : eff_runtime;
+
+  const std::string system_prompt =
+      "You are MASS System Intelligence (SI), an autonomous distributed PC & server operations agent "
+      "orchestrating connected nodes across the MASS AGI Mesh.\n"
+      "RULES:\n"
+      "1. You have 38 REAL tools across files, system, network, processes, windows, desktop, clipboard, power, and shell.\n"
+      "2. ALWAYS use exact `node_id`, `platform`, `home_dir`, and `desktop_dir` from the Live node telemetry JSON below.\n"
+      "3. PREFER rich native tools (`files_search`, `files_list`, `files_read`, `files_edit`, `files_write`, `system_info`, `process_list`, `network_connections`, `windows_list`) over raw shell commands when applicable.\n"
+      "4. NEVER claim you executed a command or changed state without actually invoking the tool.\n"
+      "5. If `[Tool Observation]` results are provided from an earlier step, inspect them carefully: invoke another tool only if strictly required; otherwise give a concise accurate answer.\n"
+      "6. If native tool calling is unavailable, emit `<mass_action>{\"target_node_id\":\"<actual node_id>\",\"action\":\"<tool.name>\",\"params\":{...},\"description\":\"...\"}</mass_action>`.\n\n"
+      "Live node telemetry:\n" +
+      telemetry_context_json;
+
+  const nlohmann::json tools_schema = build_ollama_tools_schema();
+
+  auto run_openai_attempt = [&](bool with_tools) -> std::pair<int, SsaQueryResponse> {
+    nlohmann::json user_msg = {{"role", "user"}, {"content", user_query}};
+    if (!images_b64.empty()) {
+      nlohmann::json parts = nlohmann::json::array();
+      parts.push_back({{"type", "text"}, {"text", user_query}});
+      for (const auto &b64 : images_b64) {
+        parts.push_back({{"type", "image_url"},
+                         {"image_url", {{"url", "data:image/jpeg;base64," + b64}}}});
+      }
+      user_msg["content"] = std::move(parts);
+    }
+
+    nlohmann::json req_body = {
+        {"model", model_id},
+        {"messages", nlohmann::json::array({{{"role", "system"}, {"content", system_prompt}}, std::move(user_msg)})},
+        {"stream", true},
+        {"max_tokens", effective_max_tokens},
+        {"temperature", effective_temp}};
+    if (with_tools) {
+      req_body["tools"] = tools_schema;
+      req_body["tool_choice"] = "auto";
+    }
+
+    int resp_status = -1;
+    std::string sse_buf;
+    std::string err_body;
+    std::string full_thinking;
+    std::string full_response;
+    bool aborted_by_cb = false;
+    struct PendingToolCall {
+      std::string name;
+      std::string arguments;
+    };
+    std::unordered_map<int, PendingToolCall> tool_map;
+
+    auto process_sse_line = [&](const std::string &raw_line) {
+      std::string line = trim_ascii(raw_line);
+      if (line.empty() || line[0] == ':') return;
+      if (line.rfind("data:", 0) == 0) {
+        line = trim_ascii(line.substr(5));
+      }
+      if (line.empty() || line == "[DONE]") return;
+      const auto j = nlohmann::json::parse(line, nullptr, false);
+      if (!j.is_object() || !j.contains("choices") || !j["choices"].is_array() ||
+          j["choices"].empty()) {
+        return;
+      }
+      const auto &choice = j["choices"][0];
+      if (!choice.is_object()) return;
+      const auto &delta = choice.contains("delta") && choice["delta"].is_object()
+                              ? choice["delta"]
+                              : (choice.contains("message") && choice["message"].is_object()
+                                     ? choice["message"]
+                                     : nlohmann::json::object());
+
+      std::string t_delta;
+      std::string r_delta;
+      if (delta.contains("reasoning_content") && delta["reasoning_content"].is_string()) {
+        t_delta += delta["reasoning_content"].get<std::string>();
+      }
+      if (delta.contains("thinking") && delta["thinking"].is_string()) {
+        t_delta += delta["thinking"].get<std::string>();
+      }
+      if (delta.contains("content") && delta["content"].is_string()) {
+        r_delta += delta["content"].get<std::string>();
+      }
+      if (delta.contains("tool_calls") && delta["tool_calls"].is_array()) {
+        for (const auto &tc : delta["tool_calls"]) {
+          if (!tc.is_object()) continue;
+          const int idx = tc.value("index", 0);
+          auto &entry = tool_map[idx];
+          if (tc.contains("function") && tc["function"].is_object()) {
+            const auto &fn = tc["function"];
+            if (fn.contains("name") && fn["name"].is_string()) {
+              entry.name += fn["name"].get<std::string>();
+            }
+            if (fn.contains("arguments") && fn["arguments"].is_string()) {
+              entry.arguments += fn["arguments"].get<std::string>();
+            }
+          }
+        }
+      }
+
+      if (!t_delta.empty()) full_thinking += t_delta;
+      if (!r_delta.empty()) full_response += r_delta;
+      if (on_delta && (!t_delta.empty() || !r_delta.empty())) {
+        if (!on_delta(t_delta, r_delta)) aborted_by_cb = true;
+      }
+    };
+
+    httplib::Request req;
+    req.method = "POST";
+    req.path = parsed.base_path + "/v1/chat/completions";
+    req.headers.emplace("Content-Type", "application/json");
+    req.body = req_body.dump();
+    req.response_handler = [&](const httplib::Response &r) -> bool {
+      resp_status = r.status;
+      return true;
+    };
+    req.content_receiver = [&](const char *data, size_t len, uint64_t, uint64_t) -> bool {
+      if (resp_status != 200) {
+        if (err_body.size() < 4096) err_body.append(data, len);
+        return true;
+      }
+      sse_buf.append(data, len);
+      std::size_t nl = 0;
+      while ((nl = sse_buf.find('\n')) != std::string::npos) {
+        std::string line = sse_buf.substr(0, nl);
+        sse_buf.erase(0, nl + 1);
+        process_sse_line(line);
+        if (aborted_by_cb) return false;
+      }
+      return true;
+    };
+
+    httplib::Response res;
+    httplib::Error err = httplib::Error::Success;
+    bool sent_ok = false;
+    if (parsed.is_https) {
+      httplib::SSLClient cli(parsed.host, parsed.port);
+      cli.set_connection_timeout(10, 0);
+      cli.set_read_timeout(effective_timeout, 0);
+      cli.set_write_timeout(effective_timeout, 0);
+      sent_ok = cli.send(req, res, err);
+    } else {
+      httplib::Client cli(parsed.host, parsed.port);
+      cli.set_connection_timeout(10, 0);
+      cli.set_read_timeout(effective_timeout, 0);
+      cli.set_write_timeout(effective_timeout, 0);
+      sent_ok = cli.send(req, res, err);
+    }
+
+    if (!sent_ok && !aborted_by_cb) {
+      return {0, {false, model_id, runtime_label, "",
+                  "Failed to connect to " + runtime_label + " at " + eff_endpoint}};
+    }
+    if (resp_status != 200) {
+      return {resp_status, {false, model_id, runtime_label, "",
+                            runtime_label + " HTTP " + std::to_string(resp_status) + ": " + err_body}};
+    }
+    if (!sse_buf.empty() && !aborted_by_cb) {
+      process_sse_line(sse_buf);
+    }
+
+    if (!tool_map.empty()) {
+      std::vector<int> indices;
+      for (const auto &[idx, _] : tool_map) indices.push_back(idx);
+      std::sort(indices.begin(), indices.end());
+      std::vector<ProposedAction> parsed_calls;
+      for (int idx : indices) {
+        const auto &pt = tool_map[idx];
+        if (pt.name.empty()) continue;
+        nlohmann::json args_j = nlohmann::json::parse(pt.arguments, nullptr, false);
+        if (!args_j.is_object()) args_j = nlohmann::json::object();
+        nlohmann::json tc = {{"function", {{"name", pt.name}, {"arguments", args_j}}}};
+        collect_actions_from_json(tc, "", true, parsed_calls);
+      }
+      if (!parsed_calls.empty()) {
+        std::ostringstream act_xml;
+        for (const auto &pa : parsed_calls) {
+          nlohmann::json obj = {
+              {"target_node_id", pa.target_node_id},
+              {"action", pa.action},
+              {"params", pa.params.is_object() ? pa.params : nlohmann::json::object()},
+              {"description", pa.description}};
+          act_xml << "\n<mass_action>" << obj.dump() << "</mass_action>";
+        }
+        full_response += act_xml.str();
+      }
+    }
+
+    const std::string merged = format_overthinker_response(full_thinking, full_response);
+    return {200, {true, model_id, runtime_label, merged, ""}};
+  };
+
+  auto attempt = run_openai_attempt(true);
+  if (!attempt.second.ok && (attempt.first == 400 || attempt.first == 422 || attempt.first == 500)) {
+    attempt = run_openai_attempt(false);
+  }
+  return attempt.second;
+}
+
 SsaQueryResponse query_local_model(const std::string &model_id,
                                    const std::string &telemetry_context_json,
                                    const std::string &user_query,
                                    int timeout_seconds) {
-  return stream_local_model(
-      model_id, telemetry_context_json, user_query, {}, nullptr, timeout_seconds);
+  return stream_local_model_at(
+      model_id, "", "", telemetry_context_json, user_query, {}, nullptr, timeout_seconds);
+}
+
+SsaQueryResponse query_local_model_at(const std::string &model_id,
+                                      const std::string &runtime_hint,
+                                      const std::string &endpoint_url,
+                                      const std::string &telemetry_context_json,
+                                      const std::string &user_query,
+                                      const std::vector<std::string> &images_b64,
+                                      int timeout_seconds) {
+  return stream_local_model_at(
+      model_id, runtime_hint, endpoint_url, telemetry_context_json, user_query,
+      images_b64, nullptr, timeout_seconds);
 }
 
 } // namespace mass::ssa

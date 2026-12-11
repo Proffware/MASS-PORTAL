@@ -83,7 +83,8 @@ public:
     bool store_pair_code(const std::string& code, int ttl_seconds = 60);
     bool consume_pair_code(const std::string& code, int max_failed_attempts = 5);
 
-    NodeRegisterResult register_or_update_node(const NodeRecord& node, int max_nodes);
+    // max_nodes <= 0 disables the cap (unlimited fleet scaling)
+    NodeRegisterResult register_or_update_node(const NodeRecord& node, int max_nodes = 0);
     std::vector<NodeRecord> list_nodes();
     std::optional<NodeRecord> get_node(const std::string& node_id);
     bool delete_node(const std::string& node_id);
@@ -99,6 +100,10 @@ public:
 
     bool get_full_access();
     bool set_full_access(bool enabled);
+
+    std::optional<std::string> get_setting(const std::string& key);
+    bool set_setting(const std::string& key, const std::string& value);
+    bool delete_setting(const std::string& key);
 
 private:
     SqlitePtr db_;

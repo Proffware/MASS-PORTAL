@@ -121,3 +121,29 @@ TEST(DeviceLockTest, DetectLocalNetworkIdentityReturnsValidFormat) {
         EXPECT_TRUE(mass::master::parse_mac_address(id.mac_address, parsed));
     }
 }
+
+TEST(DeviceLockTest, UnlimitedNodeQuotaAllowsBeyondBase16) {
+    const auto temp_db = std::filesystem::temp_directory_path() / "mass_test_unlimited_nodes.db";
+    std::filesystem::remove(temp_db);
+
+    {
+        mass::storage::Database db(temp_db);
+        ASSERT_TRUE(db.init_schema());
+
+        for (int i = 1; i <= 25; ++i) {
+            mass::storage::NodeRecord n{
+                "node-" + std::to_string(i),
+                "host-" + std::to_string(i),
+                "10.0.0." + std::to_string(i),
+                "server",
+                "online",
+                "pk",
+                ""
+            };
+            EXPECT_EQ(db.register_or_update_node(n, 0), mass::storage::NodeRegisterResult::Registered);
+        }
+        EXPECT_EQ(db.list_nodes().size(), 25u);
+    }
+
+    std::filesystem::remove(temp_db);
+}

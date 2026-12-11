@@ -61,6 +61,10 @@ jobs:
           foreach ($sf in @('VERSION','README.md','SECURITY.md','starter_guide.md','start_mass_v3.bat','setup_mass_node_v3.bat','install_mass_service_win.bat')) {
             if (Test-Path "backend\$sf") { Copy-Item "backend\$sf" $pkg -Force }
           }
+          if (Test-Path 'backend\webui') {
+            Copy-Item 'backend\webui' (Join-Path $pkg 'webui') -Recurse -Force
+            Copy-Item 'backend\webui' (Join-Path $relOut 'webui') -Recurse -Force
+          }
           $eusReadme = "EUS_v${ver}_README.md"
           if (Test-Path $eusReadme) { Copy-Item $eusReadme $pkg -Force }
           $outDir = Join-Path $env:RUNNER_TEMP 'dist-win'
@@ -113,6 +117,10 @@ jobs:
           for ss in backend/scripts/*.sh; do
             [ -f "${ss}" ] && install -m 0755 "${ss}" "${PKG}/scripts/$(basename "${ss}")"
           done
+          if [ -d "backend/webui" ]; then
+            cp -R backend/webui "${PKG}/webui"
+            cp -R backend/webui "${PKG}/build/webui"
+          fi
           [ -f "EUS_v${VER}_README.md" ] && cp "EUS_v${VER}_README.md" "${PKG}/"
           tar -C "${PKG}" -czf "${RUNNER_TEMP}/dist-linux-x64/mass-backend-linux-x64.tar.gz" .
       - uses: actions/upload-artifact@v4
@@ -155,6 +163,10 @@ jobs:
           for ss in backend/scripts/*.sh; do
             [ -f "${ss}" ] && install -m 0755 "${ss}" "${PKG}/scripts/$(basename "${ss}")"
           done
+          if [ -d "backend/webui" ]; then
+            cp -R backend/webui "${PKG}/webui"
+            cp -R backend/webui "${PKG}/build/webui"
+          fi
           [ -f "EUS_v${VER}_README.md" ] && cp "EUS_v${VER}_README.md" "${PKG}/"
           tar -C "${PKG}" -czf "${RUNNER_TEMP}/dist-linux-arm64/mass-backend-linux-arm64.tar.gz" .
       - uses: actions/upload-artifact@v4

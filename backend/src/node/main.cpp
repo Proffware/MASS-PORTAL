@@ -36,6 +36,7 @@ struct NodeConfig {
     std::vector<std::string> allowed_controller_cns = {"mass-master", "mass-e2e-client"};
     std::vector<std::string> shell_allowlist;
     bool allow_unsafe_shell_interpreters = false;
+    std::vector<std::string> ai_endpoints;
 };
 
 int run_node_daemon(const NodeConfig& cfg);
@@ -130,6 +131,18 @@ int main(int argc, char* argv[]) {
             }
             if (!cur.empty()) cfg.shell_allowlist.push_back(cur);
         }
+        else if (arg == "--ai-endpoints") {
+            const std::string raw = next();
+            std::string cur;
+            for (char ch : raw) {
+                if (ch == ';' || ch == ',') {
+                    if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
+        }
         else if (arg == "--allowed-roots") {
             const std::string raw = next();
             std::string cur;
@@ -164,11 +177,36 @@ int main(int argc, char* argv[]) {
             if (std::string(env_cs) == "0") cfg.require_cmd_sig = false;
             else if (std::string(env_cs) == "1") cfg.require_cmd_sig = true;
         }
+        char* env_ai = nullptr;
+        std::size_t ai_len = 0;
+        if (_dupenv_s(&env_ai, &ai_len, "MASS_AI_ENDPOINTS") == 0 && env_ai != nullptr) {
+            const std::unique_ptr<char, decltype(&std::free)> guard(env_ai, &std::free);
+            std::string cur;
+            for (char ch : std::string(env_ai)) {
+                if (ch == ';' || ch == ',') {
+                    if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+                } else {
+                    cur.push_back(ch);
+                }
+            }
+            if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
+        }
     }
 #else
     if (const char* env_cs = std::getenv("MASS_REQUIRE_CMD_SIG")) {
         if (std::string(env_cs) == "0") cfg.require_cmd_sig = false;
         else if (std::string(env_cs) == "1") cfg.require_cmd_sig = true;
+    }
+    if (const char* env_ai = std::getenv("MASS_AI_ENDPOINTS")) {
+        std::string cur;
+        for (char ch : std::string(env_ai)) {
+            if (ch == ';' || ch == ',') {
+                if (!cur.empty()) { cfg.ai_endpoints.push_back(cur); cur.clear(); }
+            } else {
+                cur.push_back(ch);
+            }
+        }
+        if (!cur.empty()) cfg.ai_endpoints.push_back(cur);
     }
 #endif
     std::unique_ptr<mass::logging::RotatingFileTee> log_tee;

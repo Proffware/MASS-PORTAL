@@ -4,6 +4,7 @@
 #include "mass/pc_control.hpp"
 #include "mass/remote_desktop.hpp"
 #include "mass/shell_session.hpp"
+#include "mass/ssa.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -49,9 +50,13 @@ struct NodeConfig {
     std::vector<std::string> allowed_controller_cns = {"mass-master", "mass-e2e-client"};
     std::vector<std::string> shell_allowlist;
     bool allow_unsafe_shell_interpreters = false;
+    std::vector<std::string> ai_endpoints;
 };
 
 int run_node_daemon(const NodeConfig& cfg) {
+    if (!cfg.ai_endpoints.empty()) {
+        ssa::set_custom_ai_endpoints(cfg.ai_endpoints);
+    }
     if (!cfg.allowed_roots.empty()) {
         set_allowed_roots(cfg.allowed_roots);
     }
@@ -77,6 +82,7 @@ int run_node_daemon(const NodeConfig& cfg) {
     const std::string file_ide_pub   = read_pem_opt(cfg.pinned_ide_pubkey_path);
     std::string trusted_phone_pub = file_phone_pub;
     std::string trusted_ide_pub   = file_ide_pub;
+    std::string trusted_webui_pub;
     auth::UsedNonceCache origin_replay_guard(std::chrono::seconds{120}, 4096);
 
     auto sync_signers_from_master = [&](const std::string& resp_body) {
@@ -88,6 +94,12 @@ int run_node_daemon(const NodeConfig& cfg) {
         }
         if (file_ide_pub.empty()) {
             trusted_ide_pub = rj.value("ide_pubkey_pem", "");
+        }
+        if (rj.contains("webui_pubkey_pem") && rj["webui_pubkey_pem"].is_string()) {
+            const std::string wp = rj["webui_pubkey_pem"].get<std::string>();
+            if (wp.empty() || crypto::is_valid_ecdsa_p256_public_key_pem(wp)) {
+                trusted_webui_pub = wp;
+            }
         }
     };
 
@@ -129,7 +141,9 @@ int run_node_daemon(const NodeConfig& cfg) {
         std::string pub_pem;
         {
             std::lock_guard<std::mutex> lk(signer_keys_mu);
-            pub_pem = (actor == "ide") ? trusted_ide_pub : trusted_phone_pub;
+            if (actor == "ide") pub_pem = trusted_ide_pub;
+            else if (actor == "webui") pub_pem = trusted_webui_pub;
+            else pub_pem = trusted_phone_pub;
         }
         if (pub_pem.empty()) {
             res.status = 401;
@@ -215,7 +229,7 @@ int run_node_daemon(const NodeConfig& cfg) {
     // Local mTLS control server (:8445)
     httplib::SSLServer node_svr(cfg.cert_path.c_str(), cfg.key_path.c_str(), cfg.ca_cert_path.c_str());
 #ifndef MASS_VERSION_TAG
-#define MASS_VERSION_TAG "V5.3.0"
+#define MASS_VERSION_TAG "V6.0.0"
 #endif
 
     if (!node_svr.is_valid()) {
@@ -388,8 +402,88 @@ int run_node_daemon(const NodeConfig& cfg) {
                 trusted_ide_pub = val;
             }
         }
+        if (body.contains("webui_pubkey_pem") && body["webui_pubkey_pem"].is_string()) {
+            const std::string val = body["webui_pubkey_pem"].get<std::string>();
+            if (val.empty() || crypto::is_valid_ecdsa_p256_public_key_pem(val)) {
+                trusted_webui_pub = val;
+            }
+        }
         res.status = 200;
         res.set_content(R"({"ok":true})", "application/json");
+    });
+
+    // Edge-Node AI Compute Mesh Endpoints (mTLS controller-CN verified)
+    node_svr.Get("/node/ai/models", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!require_controller_cn(req, res)) return;
+        const auto models = ssa::discover_local_models();
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& m : models) {
+            arr.push_back({
+                {"id", m.id},
+                {"name", m.name},
+                {"runtime", m.runtime},
+                {"quant", m.quant},
+                {"context_window", m.context_window},
+                {"running", m.running},
+                {"vram_gb", m.vram_gb},
+                {"status", m.status},
+                {"endpoint_url", m.endpoint_url},
+                {"compute_node_id", cfg.node_id}
+            });
+        }
+        res.status = 200;
+        res.set_content(nlohmann::json({
+            {"ok", true},
+            {"node_id", cfg.node_id},
+            {"models", std::move(arr)}
+        }).dump(), "application/json");
+    });
+
+    node_svr.Post("/node/ai/query", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!require_controller_cn(req, res)) return;
+        const auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (!body.is_object()) {
+            res.status = 400;
+            res.set_content(R"({"ok":false,"error":"Invalid JSON"})", "application/json");
+            return;
+        }
+        const std::string model_id = body.value("model_id", "");
+        const std::string runtime_hint = body.value("runtime", "");
+        const std::string endpoint_url = body.value("endpoint_url", "");
+        const std::string telemetry_ctx = body.value("telemetry_context", "[]");
+        const std::string query = body.value("query", "");
+        const int timeout_sec = std::clamp(body.value("timeout_seconds", 900), 30, 1800);
+        if (model_id.empty() || query.empty()) {
+            res.status = 400;
+            res.set_content(R"({"ok":false,"error":"model_id and query are required"})", "application/json");
+            return;
+        }
+        std::vector<std::string> images_b64;
+        if (body.contains("images_b64") && body["images_b64"].is_array()) {
+            for (const auto& img : body["images_b64"]) {
+                if (img.is_string()) images_b64.push_back(img.get<std::string>());
+            }
+        }
+        if (body.contains("gen_config") && body["gen_config"].is_object()) {
+            const auto& gc = body["gen_config"];
+            ssa::LlmGenerationConfig lcfg = ssa::get_llm_generation_config();
+            if (gc.contains("num_ctx") && gc["num_ctx"].is_number_integer()) lcfg.num_ctx = gc["num_ctx"].get<int>();
+            if (gc.contains("max_tokens") && gc["max_tokens"].is_number_integer()) lcfg.max_tokens = gc["max_tokens"].get<int>();
+            if (gc.contains("temperature") && gc["temperature"].is_number()) lcfg.temperature = gc["temperature"].get<double>();
+            ssa::set_llm_generation_config(lcfg);
+        }
+
+        const auto ans = ssa::query_local_model_at(
+            model_id, runtime_hint, endpoint_url, telemetry_ctx, query, images_b64, timeout_sec);
+        res.status = ans.ok ? 200 : 502;
+        res.set_content(nlohmann::json({
+            {"ok", ans.ok},
+            {"compute_node_id", cfg.node_id},
+            {"model_id", ans.model_id.empty() ? model_id : ans.model_id},
+            {"runtime", ans.runtime},
+            {"answer", ans.answer},
+            {"error", ans.error}
+        }).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), "application/json");
     });
 
     node_svr.Get("/node/desktop/monitors", [&](const httplib::Request& req, httplib::Response& res) {

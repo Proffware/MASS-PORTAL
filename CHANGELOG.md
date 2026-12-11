@@ -1,5 +1,17 @@
 # Changelog
 
+## [6.0.0] - 2026-12-12
+
+### Master WebUI Control Panel & Distributed AGI Compute Mesh
+- **Full Master WebUI (`:6280`, `webui_server.cpp`, `webui/index.html`):** Built a complete browser-based Master Control Panel with 1:1 Android parity across **System Overview**, **Remote Desktop** (live MJPEG stream + direct mouse/drag/scroll/keyboard/clipboard), **Persistent Console** (multi-tab stateful shell with ECDSA P-256 origin signing & sudo scrubbing), **File Manager** (browse, upload, download, edit, node-to-node SHA-256 transfers), **System & Windows** (processes, window tiling/snapping, diagnostics), **AGI Compute Mesh**, **Action Approvals**, and **Settings & Audit**.
+- **End-User Master Password Auth:** Added PBKDF2-HMAC-SHA256 (210,000 iterations, 16-byte random salt) first-time setup and sign-in (`POST /api/auth/setup`, `/api/auth/login`, `/api/auth/change-password`), CLI `--reset-webui-password`, and fallback `webui_token.txt` recovery token.
+- **Distributed AGI Compute Mesh & Multi-Runtime Local AI Discovery:** Run local LLMs on Master or any connected Edge-Node while targeting actions on any chosen machine or the whole cluster. Auto-discovers Ollama (`:11434`), `llama.cpp` (`:18080` / `:8080`), LM Studio (`:1234`), vLLM/OpenAI (`:8000`), and custom HTTP endpoints configured in Settings; deduplicates loopback endpoints between Master and local `mass_node`.
+- **Per-Chat Persistent `mem.md` Memory:** Each AGI Mesh chat session maintains its own disk-persisted `si_memory/<session_id>/mem.md` automatically injected into every turn and updated after each turn (preserving `## Pinned Notes`), with an interactive in-UI `mem.md` Edit/Preview modal (`GET/POST /api/mesh/memory`, `/api/mesh/memory/clear`).
+- **Offline Markdown & Diagram Rendering:** Full GFM Markdown renderer in AGI Mesh with locally bundled offline `mermaid.min.js` (`/vendor/mermaid.min.js`), sanitized SVG drawing rendering, crisp non-wrapping ASCII box diagrams, tables, task lists, Source/Preview toggle, Copy, and full-size Expand modal.
+- **Warm Obsidian & Cream Design System (+ Editorial Light Mode):** Matte `#0B0A08` / `#131210` / `#1B1916` surfaces with `#F3EBDA` cream accent, zero gradients/glows/shadows, single unified threshold helper (`warn >= 80%`, `danger >= 92%`), crisp vector SVG status dots/hollow rings, corner-accent active navigation, configurable Dashboard sorting/grouping/column grid (`Auto / 1–4 cols`), collapsible Recent Activity and AGI Sessions panels, and a `Dark / Light` editorial theme switcher.
+- **Unlimited Node Capacity (Base 16):** Removed hard 16-node cap in `db.cpp` and `master_server.cpp` (`max_nodes <= 0` enables unlimited fleet scaling with Base 16 baseline) and updated both WebUI and Android (`MainActivity.kt`) status displays.
+- **EUS v6.0.0 (`MASS_EUS_v6.0.0.{sh,bat}`):** Updated single-file installer/updater and `.github/workflows/release.yml` to package and embed the WebUI (`webui/index.html` + compressed offline `webui/vendor/mermaid.min.js`) while preserving `si_memory/` and `webui_token.txt` across upgrades.
+
 ## [5.3.0] - 2026-12-05
 
 ### All-in-One EUS Installer, Auto-Download & Release Automation

@@ -1243,10 +1243,23 @@ ContextCheckResult check_and_clamp_context_window(int requested_ctx) {
 }
 
 int resolve_ollama_num_ctx() {
+  std::string env_str;
+#ifdef _WIN32
+  char *env_buf = nullptr;
+  std::size_t env_len = 0;
+  if (_dupenv_s(&env_buf, &env_len, "MASS_OLLAMA_NUM_CTX") == 0 && env_buf) {
+    env_str = env_buf;
+    std::free(env_buf);
+  }
+#else
   if (const char *env = std::getenv("MASS_OLLAMA_NUM_CTX"); env && env[0]) {
+    env_str = env;
+  }
+#endif
+  if (!env_str.empty()) {
     char *endptr = nullptr;
-    const long parsed = std::strtol(env, &endptr, 10);
-    if (endptr != env && parsed >= 4096) {
+    const long parsed = std::strtol(env_str.c_str(), &endptr, 10);
+    if (endptr != env_str.c_str() && parsed >= 4096) {
       const int clamped_env = static_cast<int>(std::clamp<long>(parsed, 4096, 1000000));
       return check_and_clamp_context_window(clamped_env).effective_ctx;
     }

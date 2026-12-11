@@ -1574,27 +1574,6 @@ int MasterServer::run() {
             if (content.size() > 32768) content.resize(32768);
             return content;
         };
-        auto write_session_memory_md = [&](const std::string& sid, const std::string& content) -> bool {
-            std::lock_guard<std::mutex> lk(mem_io_mutex_);
-            const auto p = session_memory_path(sid);
-            std::error_code ec;
-            std::filesystem::create_directories(p.parent_path(), ec);
-            if (ec) return false;
-            std::string clipped = content;
-            if (clipped.size() > 65536) clipped.resize(65536);
-            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
-            if (!ofs.is_open()) return false;
-            ofs.write(clipped.data(), static_cast<std::streamsize>(clipped.size()));
-            return ofs.good();
-        };
-        auto delete_session_memory_md = [&](const std::string& sid) -> bool {
-            std::lock_guard<std::mutex> lk(mem_io_mutex_);
-            const auto p = session_memory_path(sid);
-            std::error_code ec;
-            std::filesystem::remove(p, ec);
-            std::filesystem::remove(p.parent_path(), ec);
-            return true;
-        };
         auto append_session_memory_entry = [&](const std::string& sid,
                                                const std::string& user_q,
                                                const std::string& assistant_ans,

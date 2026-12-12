@@ -1,4 +1,3 @@
-# Preserve exact line endings so EUS script SHA-256 hashes stay identical across Git & Release Assets
-*.sh text eol=lf
-*.bash text eol=lf
-*.bat -text
+# Exclude bundled third-party assets from GitHub Linguist language statistics
+backend/webui/vendor/** linguist-vendored
+android/gradle/wrapper/** linguist-vendored

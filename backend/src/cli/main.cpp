@@ -26,6 +26,7 @@ void print_usage() {
               << "  mass-cli [--db mass_state.db] device revoke\n"
               << "  mass-cli [--db mass_state.db] ide register <pubkey.pem>\n"
               << "  mass-cli [--db mass_state.db] ide revoke\n"
+              << "  mass-cli [--db mass_state.db] node join-token [--ip <MASTER_IP>] [--port 6277] [--ttl 600] [--ca certs/ca.crt]\n"
               << "  mass-cli node issue-cert --node-id <ID> [--ip <IP>] [--dns <HOST>]\n"
               << "           [--ca-cert certs/ca.crt] [--ca-key certs/ca.key]\n"
               << "           [--out-dir certs/nodes/<ID>] [--days 825]\n"
@@ -73,6 +74,47 @@ int main(int argc, char* argv[]) {
     }
 
     const std::string cmd = argv[arg_idx];
+
+    if (cmd == "node" && arg_idx + 1 < argc && std::string(argv[arg_idx + 1]) == "join-token") {
+        std::string master_ip = "127.0.0.1";
+        int portal_port = 6277;
+        int ttl_sec = 600;
+        std::string ca_cert_path = "certs/ca.crt";
+        for (int i = arg_idx + 2; i < argc; ++i) {
+            const std::string a = argv[i];
+            auto next = [&]() -> std::string {
+                return (i + 1 < argc) ? std::string(argv[++i]) : "";
+            };
+            if (a == "--ip") master_ip = next();
+            else if (a == "--port") portal_port = std::stoi(next());
+            else if (a == "--ttl") ttl_sec = std::stoi(next());
+            else if (a == "--ca") ca_cert_path = next();
+        }
+        mass::storage::Database db(db_path);
+        if (!db.init_schema()) {
+            std::cerr << "Error: Failed to open database: " << db_path << "\n";
+            return 1;
+        }
+        const std::string tok = mass::crypto::generate_nonce_hex(16);
+        if (tok.empty() || !db.store_node_join_token(tok, ttl_sec)) {
+            std::cerr << "Error: Failed to store node join token.\n";
+            return 1;
+        }
+        std::string ca_fp;
+        const std::string ca_pem = read_file_str(ca_cert_path);
+        if (!ca_pem.empty()) {
+            if (auto fp = mass::crypto::cert_sha256_fingerprint_colon(ca_pem)) {
+                for (char c : *fp) {
+                    if (c != ':') ca_fp.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+                }
+            }
+        }
+        std::string join_uri = "mass-join://" + master_ip + ":" + std::to_string(portal_port) + "/" + tok;
+        if (!ca_fp.empty()) join_uri += "/" + ca_fp;
+        std::cout << "Join Token URI (valid " << ttl_sec << "s, single-use):\n"
+                  << join_uri << "\n";
+        return 0;
+    }
 
     if (cmd == "node" && arg_idx + 1 < argc && std::string(argv[arg_idx + 1]) == "issue-cert") {
         std::string node_id;

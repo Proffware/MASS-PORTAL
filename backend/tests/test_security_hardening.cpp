@@ -361,3 +361,26 @@ TEST(SecurityHardeningTest, PairCodeLockoutBurnsCodeAfterFiveFailedAttempts) {
     }
     std::filesystem::remove(db_path, ec);
 }
+
+TEST(SecurityHardeningTest, NodeJoinTokenSingleUseAndFiveAttemptLockout) {
+    const auto db_path = std::filesystem::temp_directory_path() / "mass_test_join_token.db";
+    std::error_code ec;
+    std::filesystem::remove(db_path, ec);
+    {
+        mass::storage::Database db(db_path);
+        ASSERT_TRUE(db.init_schema());
+
+        // Single-use token succeeds once, then rejects replay.
+        ASSERT_TRUE(db.store_node_join_token("tok_alpha_1234567890", 600));
+        EXPECT_TRUE(db.consume_node_join_token("tok_alpha_1234567890", 5));
+        EXPECT_FALSE(db.consume_node_join_token("tok_alpha_1234567890", 5));
+
+        // 5 failed attempts burn the active join token.
+        ASSERT_TRUE(db.store_node_join_token("tok_beta_9876543210", 600));
+        for (int i = 0; i < 5; ++i) {
+            EXPECT_FALSE(db.consume_node_join_token("wrong_tok", 5));
+        }
+        EXPECT_FALSE(db.consume_node_join_token("tok_beta_9876543210", 5));
+    }
+    std::filesystem::remove(db_path, ec);
+}

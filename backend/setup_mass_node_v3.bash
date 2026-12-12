@@ -74,6 +74,7 @@ MASTER_PORT=8444
 NODE_PORT=8445
 NODE_ID=""
 ROLE=""
+JOIN_URI=""
 SKIP_DEPS=0
 AUTO_MODE=0
 RUN_USER="${SUDO_USER:-$USER}"
@@ -86,6 +87,7 @@ while [[ $# -gt 0 ]]; do
         --port)        NODE_PORT="$2"; shift 2 ;;
         --node-id)     NODE_ID="$2"; shift 2 ;;
         --role)        ROLE="$2"; shift 2 ;;
+        --join|--enroll) JOIN_URI="$2"; shift 2 ;;
         --skip-deps)   SKIP_DEPS=1; shift ;;
         --auto)        AUTO_MODE=1; shift ;;
         *) shift ;;
@@ -122,13 +124,21 @@ if [[ -z "${ROLE}" ]]; then
         esac
     fi
 fi
+if [[ -n "${JOIN_URI}" && -z "${MASTER_IP}" ]]; then
+    MASTER_IP="$(echo "${JOIN_URI}" | sed -nE 's|^mass-join://([^:/]+).*|\1|p')"
+fi
 DEF_MASTER_IP="${SAVED_MASTER_IP:-}"
 if [[ -z "${MASTER_IP}" ]]; then
     if [[ "${AUTO_MODE}" -eq 1 ]]; then
         MASTER_IP="${DEF_MASTER_IP}"
     else
-        read -r -p "  Ana MASS Master IP [${DEF_MASTER_IP}]: " IN_MIP
-        MASTER_IP="${IN_MIP:-$DEF_MASTER_IP}"
+        read -r -p "  Ana MASS Master IP veya mass-join:// token [${DEF_MASTER_IP}]: " IN_MIP
+        if [[ "${IN_MIP}" == mass-join://* ]]; then
+            JOIN_URI="${IN_MIP}"
+            MASTER_IP="$(echo "${JOIN_URI}" | sed -nE 's|^mass-join://([^:/]+).*|\1|p')"
+        else
+            MASTER_IP="${IN_MIP:-$DEF_MASTER_IP}"
+        fi
     fi
 fi
 echo ""
@@ -148,11 +158,20 @@ LOG_FILE="${ROOT_DIR}/mass_node_setup.log"
 : > "${LOG_FILE}"
 
 mkdir -p "${CERTS_DIR}"
-if [[ ! -f "${CERTS_DIR}/ca.crt" || ! -f "${CERTS_DIR}/node.crt" || ! -f "${CERTS_DIR}/node.key" ]]; then
-    fail "Eksik mTLS sertifikalari: Ana Master cihazinda './build/mass-cli node issue-cert --node-id ${NODE_ID} --ip <NODE_IP>' komutuyla bu makineye ozel sertifika uretin ve cikan {ca.crt,node.crt,node.key} dosyalarini ${CERTS_DIR}/ klasorune kopyalayin."
+if [[ -z "${JOIN_URI}" && ( ! -f "${CERTS_DIR}/ca.crt" || ! -f "${CERTS_DIR}/node.crt" || ! -f "${CERTS_DIR}/node.key" ) ]]; then
+    if [[ "${AUTO_MODE}" -eq 0 ]]; then
+        read -r -p "  Master WebUI (+ Add Node) Join Token [mass-join://...]: " JOIN_URI || true
+    fi
 fi
-chmod 600 "${CERTS_DIR}/node.key" || true
-ok "Cluster mTLS sertifikaları doğrulandı"
+if [[ -z "${JOIN_URI}" ]]; then
+    if [[ ! -f "${CERTS_DIR}/ca.crt" || ! -f "${CERTS_DIR}/node.crt" || ! -f "${CERTS_DIR}/node.key" ]]; then
+        fail "Eksik mTLS sertifikalari. Master WebUI'dan (+ Add Node) Join Token alip '--join mass-join://...' parametresiyle calistirin."
+    fi
+    chmod 600 "${CERTS_DIR}/node.key" || true
+    ok "Cluster mTLS sertifikaları doğrulandı"
+else
+    ok "Join Token alındı — kurulum sırasında otomatik mTLS kaydı yapılacak"
+fi
 
 sudo -v
 
@@ -196,6 +215,21 @@ if [[ -z "${LOCAL_IP}" || "${LOCAL_IP}" == 127.* ]]; then
     LOCAL_IP="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -vE '^(127\.|169\.254\.|192\.168\.56\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' | head -n 1 || echo '127.0.0.1')"
 fi
 [[ -z "${LOCAL_IP}" ]] && LOCAL_IP="127.0.0.1"
+
+if [[ -n "${JOIN_URI}" ]]; then
+    start_wave "Master üzerinden bu cihaza özel mTLS sertifikası alınıyor..."
+    if "${BUILD_DIR}/mass_node" --enroll "${JOIN_URI}" --enroll-only \
+        --node-id "${NODE_ID}" --role "${ROLE}" --ip "${LOCAL_IP}" \
+        --cert "${CERTS_DIR}/node.crt" --key "${CERTS_DIR}/node.key" --ca "${CERTS_DIR}/ca.crt" >>"${LOG_FILE}" 2>&1; then
+        stop_wave
+        chmod 600 "${CERTS_DIR}/node.key" || true
+        ok "Dedicated mTLS sertifikası otomatik olarak alındı (CN=${NODE_ID})"
+    else
+        stop_wave
+        tail -n 15 "${LOG_FILE}"
+        fail "Otomatik sertifika kaydı başarısız oldu. Join Token süresi dolmuş veya Master erişilemiyor olabilir."
+    fi
+fi
 
 # Node cihazında yanlışlıkla açılmış yerel mass-master varsa durdur ve devre dışı bırak
 sudo systemctl disable --now mass-master mass-tunnel >/dev/null 2>&1 || true

@@ -71,10 +71,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path $outDir | Out-Null
           $zipPath = Join-Path $outDir 'mass-backend-windows-x64.zip'
           Compress-Archive -Path "$pkg\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          if (Test-Path 'installer\windows\build_installer.ps1') {
+            & powershell -NoProfile -ExecutionPolicy Bypass -File 'installer\windows\build_installer.ps1'
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile MASS-Portal-Installer.exe" }
+            Copy-Item 'installer\windows\MASS-Portal-Installer.exe' (Join-Path $outDir 'MASS-Portal-Installer.exe') -Force
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows-x64
-          path: ${{ runner.temp }}/dist-win/mass-backend-windows-x64.zip
+          path: ${{ runner.temp }}/dist-win/*
           if-no-files-found: error
 
   build-linux-x64:

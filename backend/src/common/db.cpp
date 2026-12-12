@@ -67,6 +67,12 @@ bool Database::init_schema() {
             failed_attempts INTEGER NOT NULL DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS node_join_tokens (
+            token TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            failed_attempts INTEGER NOT NULL DEFAULT 0
+        );
+
         CREATE TABLE IF NOT EXISTS nodes (
             node_id TEXT PRIMARY KEY,
             hostname TEXT NOT NULL,
@@ -268,6 +274,61 @@ bool Database::consume_pair_code(const std::string& code, int max_failed_attempt
     auto del = prepare(db_.get(), "DELETE FROM pair_codes WHERE code = ?;");
     if (!del) return false;
     sqlite3_bind_text(del.get(), 1, matched_code.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(del.get()) != SQLITE_DONE) return false;
+    return sqlite3_changes(db_.get()) > 0;
+}
+
+bool Database::store_node_join_token(const std::string& token, int ttl_seconds) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || token.empty()) return false;
+
+    const int ttl = (ttl_seconds > 0) ? ttl_seconds : 600;
+    sqlite3_exec(db_.get(), "DELETE FROM node_join_tokens WHERE expires_at <= unixepoch('now');",
+                 nullptr, nullptr, nullptr);
+
+    auto stmt = prepare(db_.get(),
+        "INSERT OR REPLACE INTO node_join_tokens (token, expires_at, failed_attempts) VALUES (?, unixepoch('now') + ?, 0);");
+    if (!stmt) return false;
+    sqlite3_bind_text(stmt.get(), 1, token.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt.get(), 2, ttl);
+    return sqlite3_step(stmt.get()) == SQLITE_DONE;
+}
+
+bool Database::consume_node_join_token(const std::string& token, int max_failed_attempts) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!db_ || token.empty()) return false;
+
+    const int attempt_limit = (max_failed_attempts > 0) ? max_failed_attempts : 5;
+    sqlite3_exec(db_.get(), "DELETE FROM node_join_tokens WHERE expires_at <= unixepoch('now');",
+                 nullptr, nullptr, nullptr);
+
+    auto sel = prepare(db_.get(),
+        "SELECT token FROM node_join_tokens WHERE expires_at > unixepoch('now') AND failed_attempts < ?;");
+    if (!sel) return false;
+    sqlite3_bind_int(sel.get(), 1, attempt_limit);
+
+    std::string matched;
+    while (sqlite3_step(sel.get()) == SQLITE_ROW) {
+        const std::string cand = col_text(sel.get(), 0);
+        if (crypto::constant_time_equals(cand, token) && matched.empty()) {
+            matched = cand;
+        }
+    }
+    if (matched.empty()) {
+        sqlite3_exec(db_.get(),
+            "UPDATE node_join_tokens SET failed_attempts = failed_attempts + 1 WHERE expires_at > unixepoch('now');",
+            nullptr, nullptr, nullptr);
+        auto burn = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE failed_attempts >= ?;");
+        if (burn) {
+            sqlite3_bind_int(burn.get(), 1, attempt_limit);
+            sqlite3_step(burn.get());
+        }
+        return false;
+    }
+
+    auto del = prepare(db_.get(), "DELETE FROM node_join_tokens WHERE token = ?;");
+    if (!del) return false;
+    sqlite3_bind_text(del.get(), 1, matched.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(del.get()) != SQLITE_DONE) return false;
     return sqlite3_changes(db_.get()) > 0;
 }

@@ -40,6 +40,7 @@ struct NodeConfig {
 };
 
 int run_node_daemon(const NodeConfig& cfg);
+bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& join_uri);
 } // namespace mass::node
 
 #ifdef _WIN32
@@ -74,7 +75,7 @@ struct WinsockGuard {
 #endif
 
 #ifndef MASS_VERSION_TAG
-#define MASS_VERSION_TAG "V5.3.0"
+#define MASS_VERSION_TAG "V6.1.0"
 #endif
 
 int main(int argc, char* argv[]) {
@@ -87,6 +88,8 @@ int main(int argc, char* argv[]) {
 #endif
 
     mass::node::NodeConfig cfg;
+    std::string enroll_uri;
+    bool enroll_only = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         auto next = [&]() -> std::string {
@@ -94,6 +97,8 @@ int main(int argc, char* argv[]) {
         };
         if (arg == "--node-id") cfg.node_id = next();
         else if (arg == "--role") cfg.role = next();
+        else if (arg == "--enroll" || arg == "--join") enroll_uri = next();
+        else if (arg == "--enroll-only") enroll_only = true;
         else if (arg == "--master-host") cfg.master_host = next();
         else if (arg == "--master-port") cfg.master_mtls_port = std::stoi(next());
         else if (arg == "--port") cfg.listen_port = std::stoi(next());
@@ -212,6 +217,14 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<mass::logging::RotatingFileTee> log_tee;
     if (!cfg.log_file.empty()) {
         log_tee = std::make_unique<mass::logging::RotatingFileTee>(cfg.log_file, cfg.log_max_bytes);
+    }
+    if (!enroll_uri.empty()) {
+        if (!mass::node::enroll_node_with_join_uri(cfg, enroll_uri)) {
+            return 1;
+        }
+        if (enroll_only) {
+            return 0;
+        }
     }
     return mass::node::run_node_daemon(cfg);
 }

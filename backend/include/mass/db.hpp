@@ -83,6 +83,10 @@ public:
     bool store_pair_code(const std::string& code, int ttl_seconds = 60);
     bool consume_pair_code(const std::string& code, int max_failed_attempts = 5);
 
+    // Single-use node enrollment tokens (10-minute default TTL, 5-attempt lockout)
+    bool store_node_join_token(const std::string& token, int ttl_seconds = 600);
+    bool consume_node_join_token(const std::string& token, int max_failed_attempts = 5);
+
     // max_nodes <= 0 disables the cap (unlimited fleet scaling)
     NodeRegisterResult register_or_update_node(const NodeRecord& node, int max_nodes = 0);
     std::vector<NodeRecord> list_nodes();

@@ -1,10 +1,10 @@
-# MASS Portal (`v6.0.0`)
+# MASS Portal (`v6.1.0`)
 
-MASS Portal is a self-hosted remote management, desktop control, and distributed local AI orchestration stack built for direct control over your own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a **Master WebUI Control Panel** (`:6280`) and a Jetpack Compose Android app — providing live telemetry, interactive remote desktop streaming, a persistent remote shell, SHA-256 verified file transfers, unlimited node scaling (Base 16), and a **Distributed AGI Compute Mesh** with per-chat persistent `mem.md` memory and full Markdown/diagram rendering.
+MASS Portal is a self-hosted remote management, desktop control, and distributed local AI orchestration stack built for direct control over your own machines without routing traffic through a third-party cloud. It pairs a C++20/CMake backend (`mass_master`, `mass_node`, `mass-cli`) with a **Master WebUI Control Panel** (`:6280`), **native GUI installers** (Windows WPF `.exe` and Linux Tkinter GUI), **1-click Join Token node enrollment**, and a Jetpack Compose Android app — providing live telemetry, interactive remote desktop streaming, a persistent remote shell, SHA-256 verified file transfers, unlimited node scaling (Base 16), and a **Distributed AGI Compute Mesh** with per-chat persistent `mem.md` memory and full Markdown/diagram rendering.
 
 > **Pre-Audit Alpha Notice:** MASS Portal is a young, solo-developed project and has **not** undergone an independent third-party security audit. Review the security notes below and [SECURITY.md](SECURITY.md) before exposing it outside a trusted LAN.
 >
-> **Upgrade Recommended (`v5.3.0` and earlier):** Upgrading to `v6.0.0` adds the full Master WebUI Control Panel (`:6280`) with PBKDF2-HMAC-SHA256 Master Password authentication, Distributed AGI Compute Mesh (Ollama, `llama.cpp`, LM Studio, vLLM/OpenAI endpoints), per-session `mem.md` memory, offline Mermaid/SVG/ASCII Markdown rendering, Warm Obsidian & Cream + Editorial Light themes, and unlimited node scaling (Base 16). See [EUS_v6.0.0_README.md](EUS_v6.0.0_README.md) or run EUS with `--readme`.
+> **Upgrade Recommended (`v6.0.0` and earlier):** Upgrading to `v6.1.0` introduces **1-click Join Token node enrollment** (`+ Add Node` in WebUI / `mass-cli node join-token` / `mass_node --enroll`), **native GUI installers** (`MASS-Portal-Installer.exe` on Windows & `mass_installer_gui.py` on Linux), and automatic local certificate CN repair — eliminating manual certificate copying when adding worker nodes while keeping strict per-node ECDSA P-256 mTLS (`CN == node_id`). See [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) or run EUS with `--readme`.
 
 ## How It Fits Together
 
@@ -12,8 +12,9 @@ A typical setup runs one **Master** host on your network and one or more **Node*
 
 - `backend/` — Core C++20 libraries and binaries: the Master coordinator (`:6277` Portal API, `:8444` internal mTLS), the Node agent (`:8445` mTLS), `mass-cli` for administration and per-node certificate issuance, GoogleTest unit tests, and libFuzzer targets.
 - `android/` — The Android Portal client written in Kotlin and Jetpack Compose. Signing keys stay in Android Keystore (StrongBox/TEE when available), requests are signed with ECDSA P-256, payloads are end-to-end encrypted with AES-256-GCM, and remote desktop supports H.264/MJPEG with touch input.
+- `installer/` — Native GUI installers: standalone Windows WPF installer (`installer/windows/MASS-Portal-Installer.exe`, built automatically in GitHub Releases) and Linux/Raspberry Pi Tkinter GUI (`installer/linux/mass_installer_gui.py`) for 1-click Master setup, Join Token worker onboarding, and service management.
 - `tests/e2e/` — Isolated Python end-to-end and security regression suites.
-- `eus/` — All-in-one Easy Update & Setup Scripts (`MASS_EUS_v6.0.0.sh` / `.bat`, published with evergreen `MASS_EUS.sh` / `.bat` links on GitHub Releases) for **both** fresh installs and in-place upgrades (`v2.9–v5.3`) with automatic prebuilt binary download, SHA-256 verification, and offline source-build fallback. See [EUS_v6.0.0_README.md](EUS_v6.0.0_README.md) (also embedded via `--readme`).
+- **GitHub Releases** — Prebuilt Windows/Linux/ARM64 backend packages, compiled `MASS-Portal-Installer.exe`, Android APK, and SHA-256 checksums (`SHA256SUMS.txt`). See [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) for v6.1.0 release notes.
 
 ## Ports & Network Layout
 
@@ -79,16 +80,17 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug
 ```
 
-## Quick Start — 1-File Install & Manager (Recommended)
+## Quick Start — GUI Installer or 1-File EUS (Recommended)
 
-You do **not** need Visual Studio, `vcpkg`, CMake, Android Studio, or a full repo clone. Download the single **EUS** file for your OS from the [latest GitHub Release](https://github.com/Proffware/MASS-PORTAL/releases/latest) — it downloads the prebuilt binaries, verifies their SHA-256 against `SHA256SUMS.txt` (falling back to embedded source compile if offline/incompatible), generates TLS certs and `license.mass`, configures autostart, downloads the Android APK, and opens one interactive control menu:
+You do **not** need Visual Studio, `vcpkg`, CMake, Android Studio, or a full repo clone.
 
-- **Windows:** Double-click `MASS_EUS.bat` *(or run `MASS_EUS_v6.0.0.bat`)* — installs cleanly to `C:\MASS-Portal\backend` by default.
-- **Linux / Raspberry Pi:**
+- **Windows GUI Installer (Easiest):** Download `MASS-Portal-Installer.exe` from the [latest GitHub Release](https://github.com/Proffware/MASS-PORTAL/releases/latest) and double-click it — choose **Main Server (Master + WebUI)** or **Join as Worker Node** (paste the Join Token from Master WebUI), with automatic UAC elevation, firewall setup, and cert repair.
+- **Linux / Raspberry Pi GUI Installer:** Run `python3 installer/linux/mass_installer_gui.py` (or use `MASS_EUS.sh` on headless hosts).
+- **1-File CLI EUS:** Download `MASS_EUS.bat` (`MASS_EUS_v6.1.0.bat`) on Windows or `MASS_EUS.sh` (`MASS_EUS_v6.1.0.sh`) on Linux/Raspberry Pi:
   ```bash
   chmod +x MASS_EUS.sh && ./MASS_EUS.sh
   ```
-  *(Installs cleanly to `~/mass-portal/backend` by default. Verify checksums first with `sha256sum -c SHA256SUMS.txt`.)*
+  *(Installs cleanly to `C:\MASS-Portal\backend` on Windows or `~/mass-portal/backend` on Linux by default. Verify checksums first with `sha256sum -c SHA256SUMS.txt`.)*
 
 ### Manual Start (from a cloned repo)
 
@@ -98,7 +100,7 @@ The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generatio
 
 > *Notes:*
 > - **Node Capacity:** Base capacity starts at `16` nodes with **unlimited** fleet scaling enabled (no hard cap on registered nodes). The local offline Ed25519 machine-binding file is generated automatically on first run with no phone-home or cloud activation.
-> - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v5.3.0`, read dynamically from `backend/VERSION`).
+> - **About the `v3` script names:** The `v3` suffix in `start_mass_v3.{bash,bat}` and `setup_mass_node_v3.{bash,bat}` is kept strictly for backward compatibility with existing shortcuts, Windows Scheduled Tasks, and `systemd` units—it does **not** indicate the software version (`v6.1.0`, read dynamically from `backend/VERSION`).
 
 - **Linux:**
   ```bash
@@ -111,19 +113,25 @@ The launcher scripts handle compilation, X.509 v3 TLS/mTLS certificate generatio
   start_mass_v3.bat
   ```
 
-### 2. Add Additional Nodes
+### 2. Add Additional Nodes (1-Click Join Token — No Manual Cert Copying)
 
-Each node needs its own unique ECDSA P-256 certificate (`CN=<NODE_ID>`) signed by the Master's internal CA. No private keys are shipped in this repository.
+Each node gets its own unique ECDSA P-256 certificate (`CN=<NODE_ID>`) signed by the Master's internal CA. No private keys are shipped in this repository.
 
-1. On the Master host, issue a dedicated certificate bundle for the new machine:
-   ```bash
-   ./backend/build/mass-cli node issue-cert --node-id <NODE_ID> --ip <NODE_IP>
-   ```
-   *(Windows: `backend\build\Release\mass-cli.exe node issue-cert --node-id <NODE_ID> --ip <NODE_IP>`)*
-2. Transfer the generated `certs/nodes/<NODE_ID>/{ca.crt,node.crt,node.key}` files into `backend/certs/` on that host over an **encrypted channel** (for example `scp` or SFTP, setting `chmod 600 node.key` on Linux), and **delete the `certs/nodes/<NODE_ID>/` copy from the Master** afterward so the Master does not retain every node's private key.
-3. Run the node setup script with the matching `--node-id` and your Master's LAN or VPN address:
-   - **Linux / Raspberry Pi:** `chmod +x setup_mass_node_v3.bash && ./setup_mass_node_v3.bash --node-id <NODE_ID> --master-ip <MASTER_IP>`
-   - **Windows:** `setup_mass_node_v3.bat --node-id <NODE_ID> --master-ip <MASTER_IP>`
+1. **Generate a 10-minute single-use Join Token** on Master:
+   - **WebUI:** Open `http://127.0.0.1:6280` -> Dashboard -> click **`+ Add Node`** and copy the `mass-join://<MASTER_IP>:6277/<TOKEN>/<CA_SHA256>` URI.
+   - **CLI:** `./backend/build/mass-cli node join-token` *(Windows: `backend\build\Release\mass-cli.exe node join-token`)*.
+2. **Enroll the new machine** (verifies the pinned Master CA SHA-256 over TLS 1.3 and saves its dedicated `ca.crt`, `node.crt`, `node.key` automatically):
+   - **Windows GUI:** Run `MASS-Portal-Installer.exe` -> **Join as Worker Node** -> paste the Join Token -> click **Join Fleet**.
+   - **Linux / Raspberry Pi GUI or CLI:**
+     ```bash
+     ./setup_mass_node_v3.bash --join "mass-join://<MASTER_IP>:6277/<TOKEN>/<CA_SHA256>"
+     ```
+   - **Windows CLI:**
+     ```bat
+     setup_mass_node_v3.bat --join "mass-join://<MASTER_IP>:6277/<TOKEN>/<CA_SHA256>"
+     ```
+
+*(Manual offline certificate issuance via `mass-cli node issue-cert --node-id <NODE_ID> --ip <NODE_IP>` remains supported for air-gapped hosts.)*
 
 ### 3. Pair the Android App
 
@@ -132,7 +140,7 @@ Open **Settings** in the Android app, set the Master URL (`https://<MASTER_IP>:6
 ## Further Reading
 
 - [SECURITY.md](SECURITY.md) — Threat model, trust boundaries, default protections, and known limitations
-- [EUS_v6.0.0_README.md](EUS_v6.0.0_README.md) — Detailed v6.0.0 changelog and Easy Update Script guide (also embedded in `MASS_EUS_v6.0.0.{sh,bat}`)
+- [EUS_v6.1.0_README.md](EUS_v6.1.0_README.md) — Detailed v6.1.0 changelog and Easy Update Script guide (also embedded in `MASS_EUS_v6.1.0.{sh,bat}`)
 - [backend/starter_guide.md](backend/starter_guide.md) — Step-by-step setup, pairing, and daily administration
 - [backend/README.md](backend/README.md) — Backend build options and `mass-cli` reference
 - [CHANGELOG.md](CHANGELOG.md) — Release history

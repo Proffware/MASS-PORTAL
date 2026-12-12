@@ -589,6 +589,115 @@ int MasterServer::run() {
         send_json(res, 200, pair_resp);
     });
 
+    auto read_file_bytes_str = [](const std::filesystem::path& p) -> std::string {
+        std::ifstream ifs(p, std::ios::binary);
+        if (!ifs.is_open()) return {};
+        std::ostringstream ss;
+        ss << ifs.rdbuf();
+        return ss.str();
+    };
+    auto derive_ca_key_path = [&]() -> std::filesystem::path {
+        std::filesystem::path ca_p(config_.ca_cert_path);
+        return ca_p.has_parent_path() ? (ca_p.parent_path() / "ca.key") : std::filesystem::path("ca.key");
+    };
+    auto ca_sha256_compact = [&]() -> std::string {
+        const std::string ca_pem = read_file_bytes_str(config_.ca_cert_path);
+        if (ca_pem.empty()) return {};
+        auto fp = crypto::cert_sha256_fingerprint_colon(ca_pem);
+        if (!fp) return {};
+        std::string hex;
+        hex.reserve(64);
+        for (char c : *fp) {
+            if (c != ':') hex.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+        }
+        return hex;
+    };
+
+    // Zero-pain 1-click Node Enrollment: exchanges a single-use Join Token over TLS 1.3
+    // for a dedicated per-node ECDSA P-256 mTLS certificate (CN == node_id).
+    portal_svr.Post("/v1/nodes/enroll", [&](const httplib::Request& req, httplib::Response& res) {
+        const std::string client_ip = req.remote_addr.empty() ? "unknown" : req.remote_addr;
+        if (!pair_limiter.allow(client_ip)) {
+            db_.append_audit_log("node_enroll:" + client_ip, "node_enroll", "master", "rate_limited");
+            send_json(res, 429, {{"ok", false}, {"error", "Too many enrollment attempts. Wait 60 seconds."}});
+            return;
+        }
+        const auto body = nlohmann::json::parse(req.body, nullptr, false);
+        if (!body.is_object()) {
+            send_json(res, 400, {{"ok", false}, {"error", "Invalid JSON payload"}});
+            return;
+        }
+        const std::string token = body.value("token", "");
+        const std::string node_id = body.value("node_id", "");
+        const std::string hostname = body.value("hostname", "");
+        const std::string req_ip = body.value("ip", "");
+        if (token.empty() || node_id.empty()) {
+            send_json(res, 400, {{"ok", false}, {"error", "token and node_id are required"}});
+            return;
+        }
+        if (node_id.size() > 64 || crypto::is_reserved_controller_cn(node_id)) {
+            send_json(res, 400, {{"ok", false}, {"error", "Invalid or reserved node_id"}});
+            return;
+        }
+        for (unsigned char ch : node_id) {
+            const bool ok_ch = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                               (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '.';
+            if (!ok_ch) {
+                send_json(res, 400, {{"ok", false}, {"error", "node_id may only contain A-Z, a-z, 0-9, '-', '_', '.'"}});
+                return;
+            }
+        }
+        if (!db_.consume_node_join_token(token, 5)) {
+            db_.append_audit_log("node_enroll:" + client_ip, "node_enroll", node_id, "invalid_or_expired_token");
+            send_json(res, 401, {{"ok", false}, {"error", "Invalid, expired, or already-used Join Token"}});
+            return;
+        }
+
+        const std::string ca_cert_pem = read_file_bytes_str(config_.ca_cert_path);
+        std::string ca_key_pem = read_file_bytes_str(derive_ca_key_path());
+        crypto::SecureStringGuard ca_key_guard(ca_key_pem);
+        if (ca_cert_pem.empty() || ca_key_pem.empty()) {
+            db_.append_audit_log("node_enroll:" + client_ip, "node_enroll", node_id, "missing_ca_key");
+            send_json(res, 500, {{"ok", false}, {"error", "Master CA cert/key unavailable on server"}});
+            return;
+        }
+
+        std::vector<std::string> extra_ips;
+        auto add_ip = [&](const std::string& ip) {
+            if (!ip.empty() && ip != "unknown" && ip != "-" &&
+                std::find(extra_ips.begin(), extra_ips.end(), ip) == extra_ips.end()) {
+                extra_ips.push_back(ip);
+            }
+        };
+        add_ip(req_ip);
+        add_ip(client_ip);
+
+        std::vector<std::string> extra_dns;
+        if (!hostname.empty() && hostname != node_id) extra_dns.push_back(hostname);
+
+        auto issued = crypto::issue_node_mtls_certificate(ca_cert_pem, ca_key_pem, node_id, extra_ips, extra_dns, 825);
+        crypto::SecureStringGuard node_key_guard(issued.key_pem);
+        if (!issued.ok) {
+            db_.append_audit_log("node_enroll:" + client_ip, "node_enroll", node_id, "cert_issue_failed");
+            send_json(res, 500, {{"ok", false}, {"error", "Failed to issue node certificate: " + issued.error}});
+            return;
+        }
+
+        db_.append_audit_log("node_enroll:" + client_ip, "node_enroll", node_id, "ok");
+        std::cout << "[MASS Master " MASS_VERSION_TAG "] Enrolled new node '" << node_id
+                  << "' from " << client_ip << " (dedicated mTLS cert issued)\n";
+        send_json(res, 200, {
+            {"ok", true},
+            {"node_id", node_id},
+            {"master_mtls_port", config_.node_mtls_port},
+            {"ca_crt", ca_cert_pem},
+            {"node_crt", issued.cert_pem},
+            {"node_key", issued.key_pem},
+            {"fingerprint_sha256", issued.fingerprint_sha256},
+            {"ca_sha256", ca_sha256_compact()}
+        });
+    });
+
     portal_svr.Get("/v1/health", [&](const httplib::Request& req, httplib::Response& res) {
         PortalRequestCtx ctx;
         if (!authenticate_and_unwrap_portal(req, res, ctx)) return;
@@ -3459,6 +3568,8 @@ int MasterServer::run() {
         if (config_.enforce_node_cert_cn &&
             (crypto::is_reserved_controller_cn(peer_cn) || peer_cn != snap.node_id)) {
             db_.append_audit_log("mtls:" + peer_cn, "node_telemetry", snap.node_id, "rejected_cn_mismatch");
+            std::cerr << "[MASS Master] Rejected node telemetry (403): cert CN='" << peer_cn
+                      << "' != node_id='" << snap.node_id << "'\n";
             send_json(res, 403, {{"error", "Node certificate CN '" + peer_cn + "' does not match node_id '" + snap.node_id + "'"}});
             return;
         }
@@ -3888,6 +3999,29 @@ int MasterServer::run() {
             }
             db_.append_audit_log("master_webui", "node_delete", node_id, "ok");
             return {200, {{"ok", true}, {"deleted_node_id", node_id}}};
+        };
+        wcb.create_node_join_token = [&](int ttl_seconds) -> std::pair<int, nlohmann::json> {
+            const int ttl = std::clamp(ttl_seconds, 60, 3600);
+            const std::string tok = crypto::generate_nonce_hex(16);
+            if (tok.empty() || !db_.store_node_join_token(tok, ttl)) {
+                return {500, {{"ok", false}, {"error", "Failed to generate node join token"}}};
+            }
+            const auto net = detect_local_network_identity();
+            const std::string master_ip = net.ip_address.empty() ? "127.0.0.1" : net.ip_address;
+            const std::string ca_fp = ca_sha256_compact();
+            std::string join_uri = "mass-join://" + master_ip + ":" + std::to_string(config_.portal_port) + "/" + tok;
+            if (!ca_fp.empty()) join_uri += "/" + ca_fp;
+            db_.append_audit_log("master_webui", "node_join_token_create", "master", "ok");
+            return {200, {
+                {"ok", true},
+                {"join_uri", join_uri},
+                {"token", tok},
+                {"master_ip", master_ip},
+                {"portal_port", config_.portal_port},
+                {"mtls_port", config_.node_mtls_port},
+                {"ca_sha256", ca_fp},
+                {"expires_in_sec", ttl}
+            }};
         };
         wcb.list_mesh_models = [&]() -> nlohmann::json {
             const auto models = discover_mesh_models();

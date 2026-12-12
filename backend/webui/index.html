@@ -331,7 +331,7 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 .nav-item {
   position: relative; width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  min-height: 38px; padding: 8px 12px; margin-bottom: 3px; color: var(--text-3);
+  min-height: 38px; padding: 8px 12px; margin-bottom: 3px; color: var(--text-3); overflow: hidden;
   font-size: 13.5px; font-weight: 500; line-height: 1.3; text-align: left; border: 1px solid transparent;
   transition: background-color 0.12s, color 0.12s;
 }
@@ -341,16 +341,16 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
   background: var(--surface-2); color: var(--cream); border-color: transparent; font-weight: 600;
 }
 .nav-item.active::before {
-  content: ""; position: absolute; left: 0; bottom: 0; width: 12px; height: 9px;
+  content: ""; position: absolute; left: -1px; bottom: -1px; width: 13px; height: 10px;
   border-left: 1.5px solid var(--corner-accent);
   border-bottom: 1.5px solid var(--corner-accent);
-  border-bottom-left-radius: var(--r-sm); pointer-events: none;
+  border-bottom-left-radius: var(--r-sm); corner-shape: squircle; pointer-events: none;
 }
 .nav-item.active::after {
-  content: ""; position: absolute; right: 0; top: 0; width: 12px; height: 9px;
+  content: ""; position: absolute; right: -1px; top: -1px; width: 13px; height: 10px;
   border-right: 1.5px solid var(--corner-accent);
   border-top: 1.5px solid var(--corner-accent);
-  border-top-right-radius: var(--r-sm); pointer-events: none;
+  border-top-right-radius: var(--r-sm); corner-shape: squircle; pointer-events: none;
 }
 .nav-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .nav-icon { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.9; }
@@ -727,19 +727,110 @@ table.data-table tr:hover td { background: var(--surface-2); }
 .prompt-card-desc { font-size: 12.5px; color: var(--text-3); line-height: 1.45; }
 
 .chip-scroll-strip {
-  display: flex; align-items: center; gap: 8px; overflow-x: auto; padding: 4px 2px; flex-shrink: 0;
+  display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 2px 0 4px;
+  flex-shrink: 0; width: 100%; max-width: 820px; margin: 0 auto;
+  scrollbar-width: none;
+}
+.chip-scroll-strip::-webkit-scrollbar { display: none; }
+.chip-scroll-strip .chip { height: 28px; padding: 0 11px; font-size: 12px; color: var(--text-2); flex-shrink: 0; }
+.chip-scroll-strip .chip svg { width: 13px; height: 13px; }
+
+/* Chat Header Overflow Menu */
+.mesh-more-wrap { position: relative; }
+.mesh-more-menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 156px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-sm);
+  padding: 5px; display: flex; flex-direction: column; gap: 2px;
+}
+.mesh-more-menu.hidden { display: none; }
+.mesh-more-item {
+  width: 100%; text-align: left; background: none; border: 0; border-radius: 6px;
+  padding: 7px 10px; font-size: 12.5px; font-weight: 500; color: var(--text-2); cursor: pointer;
+}
+.mesh-more-item:hover { background: var(--surface-2); color: var(--text); }
+.mesh-more-item.danger { color: var(--danger); }
+.mesh-more-item.danger:hover { background: rgba(229, 83, 61, 0.12); color: var(--danger); }
+
+/* Chat Feed & Centered Stream (820px Readable Measure, Zero Triple-Nesting) */
+.chat-feed {
+  flex: 1; min-height: 0; overflow-y: auto; background: var(--bg);
+  border: 1px solid var(--border); padding: 0 18px;
+  display: flex; flex-direction: column;
+}
+.chat-stream {
+  width: 100%; max-width: 820px; margin: 0 auto; padding: 22px 0 28px;
+  display: flex; flex-direction: column; gap: 22px;
+}
+.msg { max-width: 100%; }
+.msg.user {
+  align-self: flex-end; max-width: 70%;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 12px; corner-shape: squircle;
+  padding: 9px 14px; color: var(--text);
+}
+.msg-user-line {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px;
+}
+.msg-user-meta {
+  display: inline-flex; align-items: baseline; gap: 6px;
+  font-size: 11px; color: var(--text-3); flex-shrink: 0; user-select: none;
+}
+.msg-user-meta strong { font-weight: 600; color: var(--text-2); }
+.msg.user .msg-body {
+  white-space: pre-wrap; word-break: break-word;
+  font-size: 13.5px; font-weight: 450; line-height: 1.5; color: var(--text);
 }
 
-/* Chat Feed & Tool Cards */
-.chat-feed {
-  flex: 1; min-height: 0; overflow-y: auto; background: var(--surface); border: 1px solid var(--border);
-  padding: 16px; display: flex; flex-direction: column; gap: 14px;
+.msg.assistant {
+  align-self: stretch; background: none; border: 0; padding: 0; border-radius: 0;
 }
-.msg { max-width: 92%; padding: 14px 16px; border: 1px solid var(--border); }
-.msg.user { align-self: flex-end; background: var(--surface-2); border-color: var(--border-hi); }
-.msg.assistant { align-self: flex-start; background: var(--bg); border-color: var(--border); width: 100%; max-width: 100%; }
-.msg-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); margin-bottom: 9px; }
+.msg-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
+  font-size: 12px; color: var(--text-3); margin-bottom: 8px;
+}
+.msg-ts { font-family: var(--mono); font-size: 11.5px; color: var(--text-3); }
 .msg-body { white-space: pre-wrap; word-break: break-word; font-size: 14px; font-weight: 450; line-height: 1.62; color: var(--text-2); }
+
+/* Compact 1-Line Reasoning Trace Toggle */
+.reasoning-trace { margin: 0 0 10px; }
+.reasoning-trace summary {
+  list-style: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; font-weight: 500; color: var(--text-3); cursor: pointer;
+  padding: 2px 0; user-select: none; transition: color 0.12s;
+}
+.reasoning-trace summary::-webkit-details-marker { display: none; }
+.reasoning-trace summary:hover { color: var(--text); }
+.reasoning-trace .reasoning-chev { display: inline-block; transition: transform 0.14s; font-size: 13px; line-height: 1; }
+.reasoning-trace[open] .reasoning-chev { transform: rotate(90deg); }
+.reasoning-body {
+  margin-top: 6px; padding: 10px 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.52; color: var(--text-3);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow-y: auto;
+}
+
+/* Threshold Metric Badges inside Markdown Prose */
+.md-metric-badge {
+  display: inline-flex; align-items: center; padding: 0 6px; margin: 0 1px;
+  border-radius: 5px; font-family: var(--mono); font-size: 0.9em; font-weight: 600;
+  line-height: 1.45; vertical-align: baseline;
+}
+.md-metric-badge.warn {
+  color: var(--warn); background: rgba(224, 168, 58, 0.12); border: 1px solid rgba(224, 168, 58, 0.4);
+}
+.md-metric-badge.danger {
+  color: var(--danger); background: rgba(229, 83, 61, 0.12); border: 1px solid rgba(229, 83, 61, 0.45);
+}
+
+/* Inline Process Kill Suggestions */
+.inline-action-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px;
+}
+.inline-kill-confirm {
+  margin-top: 10px; padding: 11px 14px;
+  background: var(--surface); border: 1px solid var(--warn); border-radius: 8px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+}
 
 /* Rich Markdown & Diagram Rendering in AGI Mesh (Editorial Warm Monochrome) */
 .msg-body.md-content { white-space: normal; word-break: break-word; }
@@ -771,8 +862,9 @@ table.data-table tr:hover td { background: var(--surface-2); }
 }
 .md-content .md-chk.checked { background: var(--cream); border-color: var(--cream); }
 .md-content code.md-inline-code {
-  font-family: var(--mono); font-size: 0.88em; padding: 2px 6px; border-radius: 5px;
+  font-family: var(--mono); font-size: 0.88em; padding: 1px 6px; border-radius: 4px;
   background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  overflow-wrap: anywhere; word-break: break-word;
 }
 .md-table-wrap {
   margin: 10px 0; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-sm);
@@ -825,24 +917,34 @@ table.data-table tr:hover td { background: var(--surface-2); }
 
 /* Collapsible Tool Execution Cards */
 .tool-card {
-  margin-top: 10px; background: var(--surface); border: 1px solid var(--border); overflow: hidden;
+  margin-top: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
 }
 .tool-card summary {
-  list-style: none; cursor: pointer; padding: 9px 12px;
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 12.5px; font-weight: 500; line-height: 1.35; user-select: none;
+  list-style: none; cursor: pointer; padding: 8px 12px;
+  display: flex; align-items: center; gap: 10px;
+  font-size: 12px; font-weight: 500; line-height: 1.35; user-select: none;
 }
 .tool-card summary::-webkit-details-marker { display: none; }
 .tool-card summary:hover { background: var(--surface-2); }
-.tool-card-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tool-card-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex-shrink: 0; }
+.tool-card-right { display: flex; align-items: center; gap: 10px; margin-left: auto; min-width: 0; }
+.tool-card-summary {
+  color: var(--text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; max-width: 260px;
+}
+.tool-details-link {
+  color: var(--text-2); font-size: 11.5px; font-weight: 500; flex-shrink: 0;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.tool-card summary:hover .tool-details-link { color: var(--cream); }
 .tool-card-body {
   padding: 10px 12px; border-top: 1px solid var(--border);
-  font-family: var(--mono); font-size: 12.5px; color: var(--text-3);
-  white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow-y: auto;
+  font-family: var(--mono); font-size: 12px; color: var(--text-3);
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto;
   background: var(--bg);
 }
 .pending-card {
-  margin-top: 10px; background: var(--surface-2); border: 1px solid var(--warn); padding: 12px 14px;
+  margin-top: 12px; background: var(--surface); border: 1px solid var(--warn); border-radius: 8px; padding: 12px 14px;
 }
 
 /* Live Agent Working Banner */
@@ -850,20 +952,25 @@ table.data-table tr:hover td { background: var(--surface-2); }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   background: var(--surface-2); border: 1px solid var(--border-hi);
   border-radius: var(--r-sm); padding: 9px 13px; flex-shrink: 0;
+  width: 100%; max-width: 820px; margin: 0 auto;
 }
 .live-status-left { display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 500; color: var(--text); }
 
-/* Auto-growing Composer */
-.composer-wrap { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+/* Auto-growing Composer (Centered to Match 820px Chat Measure) */
+.composer-wrap {
+  display: flex; flex-direction: column; gap: 5px; flex-shrink: 0;
+  width: 100%; max-width: 820px; margin: 0 auto;
+}
 .composer-box { display: flex; gap: 8px; align-items: flex-end; }
 .composer-textarea {
-  flex: 1; height: auto; min-height: 44px; max-height: 140px; resize: none; overflow-y: auto;
+  flex: 1; height: auto; min-height: 44px; max-height: 150px; resize: none; overflow-y: auto;
   font-family: var(--sans); font-size: 14px; font-weight: 450; line-height: 1.45;
-  padding: 10px 13px;
+  padding: 10px 14px;
 }
 .composer-hint {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  font-size: 12px; color: var(--text-4); padding: 0 3px; line-height: 1.35;
+  font-family: var(--sans); font-size: 11.5px; font-weight: 450; color: var(--text-3);
+  padding: 1px 4px 0; line-height: 1.35;
 }
 
 /* Settings Grid */
@@ -1168,6 +1275,7 @@ table.data-table tr:hover td { background: var(--surface-2); }
           <div style="margin-left:auto;display:flex;gap:8px;align-items:center;">
             <button class="btn btn-sm" id="dash-activity-toggle" title="Show or hide Recent Activity panel">Activity: On</button>
             <button class="btn btn-sm" id="dash-rescan-mesh">Rescan AI Mesh</button>
+            <button class="btn btn-primary btn-sm" id="dash-add-node" title="Generate a single-use Join Token to enroll a new PC or server">+ Add Node</button>
           </div>
         </div>
 
@@ -1429,12 +1537,17 @@ table.data-table tr:hover td { background: var(--surface-2); }
             <div class="chat-header">
               <div style="display:flex;align-items:center;gap:8px;min-width:0;">
                 <button id="mesh-toggle-sessions" class="btn btn-xs" title="Show or hide sessions sidebar">Sessions</button>
-                <span id="mesh-active-title" style="font-size:14.5px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">New Session</span>
+                <span id="mesh-active-title" style="font-size:14px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">New Session</span>
               </div>
               <div style="display:flex;align-items:center;gap:6px;">
                 <button id="mesh-mem-btn" class="btn btn-xs mono" title="View or edit persistent mem.md memory for this chat">mem.md</button>
-                <button id="mesh-rescan-btn" class="btn btn-xs">Rescan Models</button>
-                <button id="mesh-clear-btn" class="btn btn-danger btn-xs">Clear Chat</button>
+                <div class="mesh-more-wrap">
+                  <button id="mesh-more-btn" class="btn btn-xs" aria-haspopup="true" aria-expanded="false" title="Session actions" style="min-width:30px;font-size:14px;line-height:1;">&hellip;</button>
+                  <div id="mesh-more-menu" class="mesh-more-menu hidden" role="menu">
+                    <button id="mesh-more-rescan" class="mesh-more-item" role="menuitem">Rescan AI Models</button>
+                    <button id="mesh-clear-btn" class="mesh-more-item danger" role="menuitem">Clear Chat</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1463,7 +1576,10 @@ table.data-table tr:hover td { background: var(--surface-2); }
             <div id="mesh-controls" class="mesh-controls">
               <div class="mesh-controls-row">
                 <div class="mesh-ctrl-field" style="flex:1.35 1 240px;">
-                  <label class="field-label" for="mesh-brain">Brain (Compute Model)</label>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <label class="field-label" for="mesh-brain" style="margin:0;">Brain (Compute Model)</label>
+                    <button id="mesh-rescan-btn" class="btn btn-xs" style="height:22px;padding:0 8px;font-size:11px;" title="Rescan local and edge-node AI runtimes">Rescan</button>
+                  </div>
                   <select id="mesh-brain" class="select"></select>
                 </div>
                 <div class="mesh-ctrl-field" style="flex:1 1 200px;">
@@ -1512,8 +1628,11 @@ table.data-table tr:hover td { background: var(--surface-2); }
                 <button id="mesh-send-btn" class="btn btn-primary" style="min-height:44px;padding:0 20px;">Dispatch</button>
               </div>
               <div class="composer-hint">
-                <span id="mesh-route-hint" class="mono">Route: No model selected</span>
-                <span>Enter to send · Shift+Enter for new line</span>
+                <span id="mesh-route-hint">No model selected</span>
+                <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
+                  <button id="mesh-prompts-toggle" class="btn btn-xs hidden" style="height:22px;padding:0 8px;font-size:11px;" title="Toggle quick prompts">Prompts</button>
+                  <span>Enter to send · Shift+Enter for new line</span>
+                </div>
               </div>
             </div>
           </div>
@@ -1813,7 +1932,8 @@ table.data-table tr:hover td { background: var(--surface-2); }
     mesh: {
       policy: 'hybrid',
       attachScreen: false,
-      controlsCollapsed: false,
+      controlsCollapsed: true,
+      showChipsOnChat: false,
       sessionsCollapsed: (() => { try { return localStorage.getItem('mass_sessions_collapsed') !== '0'; } catch (_) { return true; } })(),
       busy: false,
       abortCtrl: null,
@@ -2561,6 +2681,133 @@ table.data-table tr:hover td { background: var(--surface-2); }
     await fetchMeshModels();
     toast(`Discovered ${state.models.length} model(s) across the mesh`, state.models.length ? 'ok' : 'warn');
   };
+
+  async function openAddNodeModal() {
+    const initialIds = new Set(state.nodes.map(n => n.node_id));
+    let timerHandle = null;
+    let pollHandle = null;
+    let expiresAt = 0;
+
+    const cleanup = () => {
+      if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
+      if (pollHandle) { clearInterval(pollHandle); pollHandle = null; }
+    };
+
+    const loadToken = async () => {
+      const box = $('join-token-uri');
+      if (box) box.value = 'Generating single-use Join Token...';
+      const r = await api('/api/nodes/join-token', { method: 'POST', body: JSON.stringify({ ttl_seconds: 600 }) });
+      if (!r.ok || !r.data.ok) {
+        if (box) box.value = '';
+        toast(r.data.error || 'Failed to generate Join Token', 'danger');
+        return;
+      }
+      const d = r.data;
+      const uri = d.join_uri || '';
+      if ($('join-token-uri')) $('join-token-uri').value = uri;
+      if ($('join-master-meta')) {
+        $('join-master-meta').textContent = `Master ${d.master_ip}:${d.portal_port} (mTLS :${d.mtls_port}) · CA ${(d.ca_sha256 || '').slice(0, 16)}...`;
+      }
+      if ($('join-cmd-linux')) {
+        $('join-cmd-linux').textContent = `./setup_mass_node_v3.bash --join "${uri}"`;
+      }
+      if ($('join-cmd-win')) {
+        $('join-cmd-win').textContent = `.\\setup_mass_node_v3.bat --join "${uri}"`;
+      }
+      expiresAt = Date.now() + (d.expires_in_sec || 600) * 1000;
+      const tick = () => {
+        const el = $('join-token-ttl');
+        if (!el || !$('dialog-backdrop').classList.contains('open')) { cleanup(); return; }
+        const rem = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+        const m = String(Math.floor(rem / 60)).padStart(2, '0');
+        const s = String(rem % 60).padStart(2, '0');
+        el.textContent = rem > 0 ? `Expires in ${m}:${s} (single-use)` : 'Expired — click Regenerate';
+        el.style.color = rem <= 60 ? 'var(--warn)' : 'var(--text-3)';
+      };
+      if (timerHandle) clearInterval(timerHandle);
+      tick();
+      timerHandle = setInterval(tick, 1000);
+    };
+
+    openDialog({
+      title: 'Add Node — 1-Click Automatic mTLS Enrollment',
+      large: true,
+      bodyHtml: `
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="font-size:13px;color:var(--text-2);line-height:1.5;">
+            No manual certificate creation or file copying required. Paste this single-use Join Token into the
+            <strong>MASS Portal GUI Installer</strong> (or CLI) on the new machine to automatically issue and install its dedicated ECDSA P-256 mTLS certificate.
+          </div>
+
+          <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px 14px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+              <span class="overline">Single-Use Join Token</span>
+              <span id="join-token-ttl" class="mono" style="font-size:11.5px;color:var(--text-3);">Generating...</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input id="join-token-uri" class="input mono" readonly value="Generating..." style="font-size:12px;">
+              <button class="btn btn-primary btn-sm" id="join-copy-uri" style="white-space:nowrap;">Copy Token</button>
+              <button class="btn btn-sm" id="join-regen-uri" style="white-space:nowrap;">Regenerate</button>
+            </div>
+            <div id="join-master-meta" class="mono" style="font-size:11.5px;color:var(--text-3);margin-top:8px;"></div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;">
+              <div class="overline" style="margin-bottom:6px;">Option A — Windows GUI Installer</div>
+              <div style="font-size:12.5px;color:var(--text-2);line-height:1.5;">
+                1. Run <span class="mono">MASS-Portal-Installer.exe</span> on the target PC.<br>
+                2. Select <strong>Join as Worker Node</strong>.<br>
+                3. Paste the Join Token above and click <strong>Install &amp; Connect</strong>.
+              </div>
+            </div>
+            <div style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px;">
+              <div class="overline" style="margin-bottom:6px;">Option B — 1-Line Terminal</div>
+              <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px;">Linux / Raspberry Pi:</div>
+              <div style="display:flex;gap:6px;align-items:center;margin-bottom:8px;">
+                <code id="join-cmd-linux" class="mono" style="font-size:11px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;flex:1;overflow-x:auto;white-space:nowrap;">...</code>
+                <button class="btn btn-xs" id="join-copy-linux">Copy</button>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-3);margin-bottom:4px;">Windows PowerShell:</div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <code id="join-cmd-win" class="mono" style="font-size:11px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px 8px;flex:1;overflow-x:auto;white-space:nowrap;">...</code>
+                <button class="btn btn-xs" id="join-copy-win">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="join-live-status" style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-3);padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--bg);">
+            ${statusDotSvg(false)} <span>Waiting for new node enrollment...</span>
+          </div>
+        </div>
+      `,
+      buttons: [{ label: 'Done', cls: 'btn-primary', onClick: (close) => { cleanup(); close(); } }]
+    });
+
+    await loadToken();
+    const copyText = async (txt, msg) => {
+      if (!txt) return;
+      try { await navigator.clipboard.writeText(txt); toast(msg, 'ok'); } catch (_) { toast('Copy failed — select manually', 'warn'); }
+    };
+    if ($('join-copy-uri')) $('join-copy-uri').onclick = () => copyText($('join-token-uri').value, 'Join Token copied');
+    if ($('join-regen-uri')) $('join-regen-uri').onclick = () => loadToken();
+    if ($('join-copy-linux')) $('join-copy-linux').onclick = () => copyText($('join-cmd-linux').textContent, 'Linux command copied');
+    if ($('join-copy-win')) $('join-copy-win').onclick = () => copyText($('join-cmd-win').textContent, 'Windows command copied');
+
+    pollHandle = setInterval(async () => {
+      const liveEl = $('join-live-status');
+      if (!liveEl || !$('dialog-backdrop').classList.contains('open')) { cleanup(); return; }
+      await fetchNodes();
+      const joined = state.nodes.find(n => !initialIds.has(n.node_id) && n.status === 'online');
+      if (joined) {
+        liveEl.style.borderColor = 'var(--cream)';
+        liveEl.style.color = 'var(--cream)';
+        liveEl.innerHTML = `${statusDotSvg(true)} <span><strong>${esc(joined.node_id)}</strong> (${esc(joined.ip || '')}) enrolled and connected via mTLS.</span>`;
+        cleanup();
+      }
+    }, 3000);
+  }
+  $('dash-add-node').onclick = openAddNodeModal;
   $('dash-open-audit').onclick = () => switchView('settings');
 
   $('dashboard-nodes').onclick = async (e) => {
@@ -3381,6 +3628,19 @@ table.data-table tr:hover td { background: var(--surface-2); }
     s = s.replace(/__([^_\n]+)__/g, '<strong>$1</strong>');
     s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
     s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    // Highlight threshold-exceeding utilization percentages (>=80% warn, >=92% danger) and critical temps (>=75C warn, >=88C danger)
+    s = s.replace(/(~?\b\d{2,3}(?:\.\d+)?%)/g, (full) => {
+      const val = parseFloat(full.replace(/[^0-9.]/g, ''));
+      if (!Number.isFinite(val) || val < 80 || val > 100) return full;
+      const cls = val >= 92 ? 'danger' : 'warn';
+      return `<span class="md-metric-badge ${cls}">${full}</span>`;
+    });
+    s = s.replace(/(\b\d{2,3}(?:\.\d+)?\s?°C\b)/g, (full) => {
+      const val = parseFloat(full);
+      if (!Number.isFinite(val) || val < 75 || val > 130) return full;
+      const cls = val >= 88 ? 'danger' : 'warn';
+      return `<span class="md-metric-badge ${cls}">${full}</span>`;
+    });
     s = s.replace(/\u0001IC_(\d+)\u0001/g, (_, i) => codeSlots[Number(i)] || '');
     return s;
   }
@@ -3608,27 +3868,30 @@ table.data-table tr:hover td { background: var(--surface-2); }
     $('mesh-controls').classList.toggle('hidden', !hasModels || showSummary);
     $('mesh-summary-bar').classList.toggle('hidden', !showSummary);
     $('mesh-collapse-controls').classList.toggle('hidden', !collapseAllowed);
-    $('mesh-chip-strip').classList.toggle('hidden', !hasMessages);
+    $('mesh-prompts-toggle').classList.toggle('hidden', !hasMessages);
+    $('mesh-chip-strip').classList.toggle('hidden', !hasMessages || !state.mesh.showChipsOnChat);
 
     $('mesh-input').disabled = !hasModels || state.mesh.busy;
     $('mesh-send-btn').disabled = !hasModels || state.mesh.busy;
     $('mesh-active-title').textContent = thread ? thread.title : 'New Session';
 
     const model = selectedBrainModel();
-    const brainName = model ? `${model.name || model.id} (${model.compute_hostname || 'Master'})` : 'No model';
+    const shortModel = model ? (model.name || model.id) : 'None';
+    const shortModelTrim = shortModel.length > 26 ? shortModel.slice(0, 25) + '…' : shortModel;
     const targetName = selectedTargetLabel();
     const pol = policyTone(state.mesh.policy);
 
     $('mesh-summary-pills').innerHTML = `
-      <span class="status-badge">Brain: ${esc(model ? (model.name || model.id) : 'None')}</span>
-      <span class="mono" style="color:var(--text-4)">&rarr;</span>
-      <span class="status-badge">Target: ${esc(targetName)}</span>
-      <span class="status-badge ${pol.cls}">${esc(pol.label)}</span>
-      ${state.mesh.attachScreen ? '<span class="status-badge cream">Vision On</span>' : ''}
+      <span class="mono" style="color:var(--text);font-size:12.5px;font-weight:500;" title="${esc(shortModel)}">${esc(shortModelTrim)}</span>
+      <span class="mono" style="color:var(--text-3);">&rarr;</span>
+      <span class="mono" style="color:var(--text-2);font-size:12.5px;">${esc(targetName)}</span>
+      <span style="color:var(--text-4);">·</span>
+      <span class="status-badge xs ${pol.cls}">${esc(pol.label)}</span>
+      ${state.mesh.attachScreen ? '<span class="status-badge xs cream">Vision</span>' : ''}
     `;
 
     $('mesh-route-hint').innerHTML = hasModels
-      ? `Brain: <strong style="color:var(--text)">${esc(brainName)}</strong> &rarr; Target: <strong style="color:var(--text-2)">${esc(targetName)}</strong> · <strong style="color:${pol.cls === 'danger' ? 'var(--danger)' : 'var(--text)'}">${esc(pol.label)}</strong>`
+      ? `${esc(shortModelTrim)} &rarr; ${esc(targetName)} · <span style="color:${pol.cls === 'danger' ? 'var(--danger)' : 'var(--text-2)'}">${esc(pol.label)}</span>`
       : `<span style="color:var(--warn)">Dispatch disabled until an AI model is available</span>`;
 
     // Policy segmented control: cream thumb always; red border ONLY when Autonomous
@@ -3788,6 +4051,27 @@ table.data-table tr:hover td { background: var(--surface-2); }
     };
   }
 
+  function extractSuggestedKillPids(mainText, executedActions) {
+    const text = String(mainText || '');
+    if (!/\b(kill|terminate|stop|end|close|free|reclaim|taskkill)\b/i.test(text)) return [];
+    const found = new Set();
+    const patterns = [
+      /\b(?:kill|terminate|stop|end)\b[^.\n]{0,40}?\bPID\s*[:#]?\s*(\d{2,7})\b/gi,
+      /\bPID\s*[:#]?\s*(\d{2,7})\b/gi,
+      /\/PID\s+(\d{2,7})\b/gi
+    ];
+    for (const rx of patterns) {
+      let m;
+      while ((m = rx.exec(text)) !== null) {
+        const pid = Number(m[1]);
+        if (pid >= 10 && pid <= 4194304) found.add(pid);
+        if (found.size >= 4) break;
+      }
+      if (found.size >= 4) break;
+    }
+    return Array.from(found);
+  }
+
   function renderMeshChat() {
     meshBlockStore.clear();
     applyMeshSessionsLayout();
@@ -3822,37 +4106,44 @@ table.data-table tr:hover td { background: var(--surface-2); }
       return;
     }
 
-    feed.innerHTML = thread.messages.map(m => {
+    const streamHtml = thread.messages.map((m, msgIdx) => {
       if (m.role === 'user') {
         return `<div class="msg user">
-          <div class="msg-meta"><span style="font-weight:600;color:var(--text);">Operator</span><span class="mono" style="color:var(--text-4);">${esc(m.ts || '')}</span></div>
-          <div class="msg-body">${esc(m.text)}</div>
+          <div class="msg-user-line">
+            <span class="msg-user-meta"><strong>Operator</strong><span class="mono">${esc(m.ts || '')}</span></span>
+            <span class="msg-body">${esc(m.text)}</span>
+          </div>
         </div>`;
       }
-      const executed = (m.executed_actions || []).map(a => `
-        <details class="tool-card">
+      const executed = (m.executed_actions || []).map(a => {
+        const rawSum = (a.summary || ('exit ' + (a.exit_code ?? 0))).replace(/\s+/g, ' ').trim();
+        const shortSum = rawSum.length > 36 ? rawSum.slice(0, 35) + '…' : rawSum;
+        return `<details class="tool-card">
           <summary>
             <span class="tool-card-left">
               <span class="status-badge xs ${a.ok ? 'cream' : 'danger'}">${a.ok ? 'DONE' : 'FAILED'}</span>
-              <span class="mono" style="color:var(--text-3)">${esc(a.action)}</span>
-              <span style="color:var(--text-4)">on</span>
+              <span class="mono" style="color:var(--text-2)">${esc(a.action)}</span>
+              <span style="color:var(--text-3)">on</span>
               <span class="mono" style="color:var(--text-3)">${esc(a.target_node_id || '')}</span>
             </span>
-            <span class="mono" style="color:var(--text-4);font-size:11.5px;">${esc(a.summary ? a.summary.slice(0, 56) : ('exit ' + (a.exit_code ?? 0)))} · Details</span>
+            <span class="tool-card-right">
+              <span class="tool-card-summary" title="${esc(rawSum)}">${esc(shortSum)}</span>
+              <span class="tool-details-link">Details</span>
+            </span>
           </summary>
           <div class="tool-card-body">${esc(a.output || a.error || a.summary || '(no output)')}</div>
-        </details>
-      `).join('');
+        </details>`;
+      }).join('');
 
       const pending = (m.pending_actions || []).map(p => {
         const stillPending = state.pendingApprovals.some(x => x.action_id === p.action_id);
         return `<div class="pending-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <span class="mono" style="color:var(--warn-text);font-size:12.5px;font-weight:600;">APPROVAL REQUIRED · ${esc(p.action)} &rarr; ${esc(p.target_node_id)}</span>
+            <span class="mono" style="color:var(--warn-text);font-size:12px;font-weight:600;">APPROVAL REQUIRED · ${esc(p.action)} &rarr; ${esc(p.target_node_id)}</span>
             <span class="status-badge xs ${stillPending ? 'warn' : 'neutral'}">${stillPending ? 'PENDING' : 'DECIDED'}</span>
           </div>
           <div style="font-size:13px;margin-top:5px;">${esc(p.description || '')}</div>
-          <pre class="mono" style="font-size:12px;color:var(--muted);margin-top:7px;white-space:pre-wrap;background:var(--bg);padding:8px;border-radius:6px;">${esc(JSON.stringify(p.params || {}, null, 2))}</pre>
+          <pre class="mono" style="font-size:12px;color:var(--text-3);margin-top:7px;white-space:pre-wrap;background:var(--bg);padding:8px;border-radius:6px;">${esc(JSON.stringify(p.params || {}, null, 2))}</pre>
           ${stillPending ? `<div style="display:flex;gap:8px;margin-top:9px;">
             <button class="btn btn-ok btn-sm" data-approve-id="${esc(p.action_id)}">Approve &amp; Execute</button>
             <button class="btn btn-danger btn-sm" data-reject-id="${esc(p.action_id)}">Reject</button>
@@ -3868,28 +4159,35 @@ table.data-table tr:hover td { background: var(--surface-2); }
         thinkText = thinkMatch[1].trim();
         mainText = thinkMatch[2].trim();
       }
-      const thinkCard = thinkText ? `<details class="tool-card" style="margin-top:0;margin-bottom:10px;">
-        <summary>
-          <span class="tool-card-left"><span class="status-badge xs neutral">REASONING</span><span style="color:var(--muted)">Agent reasoning trace</span></span>
-          <span class="mono" style="color:var(--muted);font-size:11.5px;">Expand</span>
-        </summary>
-        <div class="tool-card-body">${esc(thinkText)}</div>
+      const thinkLink = thinkText ? `<details class="reasoning-trace">
+        <summary>Reasoning trace <span class="reasoning-chev">&rsaquo;</span></summary>
+        <div class="reasoning-body">${esc(thinkText)}</div>
       </details>` : '';
+
+      const actionTargetNode = (m.executed_actions && m.executed_actions[0] && m.executed_actions[0].target_node_id)
+        || $('mesh-target').value
+        || (state.nodes[0] ? state.nodes[0].node_id : '');
+      const killPids = extractSuggestedKillPids(mainText, m.executed_actions);
+      const killRow = (killPids.length && actionTargetNode) ? `<div class="inline-action-row" data-kill-host="${msgIdx}">
+        ${killPids.map(pid => `<button class="btn btn-xs btn-danger" data-inline-kill-pid="${pid}" data-inline-kill-node="${esc(actionTargetNode)}" data-inline-kill-msg="${msgIdx}">Kill PID ${pid}</button>`).join('')}
+      </div><div id="inline-kill-confirm-${msgIdx}"></div>` : '';
 
       return `<div class="msg assistant">
         <div class="msg-meta">
           <span class="status-badge xs">${esc(m.brain || 'AGI Mesh')}</span>
-          <span class="mono" style="color:var(--text-4);">&rarr;</span>
-          <span class="mono" style="color:var(--text-3);">${esc(m.target || 'Cluster')}</span>
-          ${m.elapsed ? `<span class="mono" style="color:var(--text-4);">${esc(m.elapsed)}</span>` : ''}
-          <span class="mono" style="color:var(--text-4);">${esc(m.ts || '')}</span>
+          <span class="mono" style="color:var(--text-3);">&rarr;</span>
+          <span class="mono" style="color:var(--text-2);">${esc(m.target || 'Cluster')}</span>
+          ${m.elapsed ? `<span class="msg-ts">${esc(m.elapsed)}</span>` : ''}
+          <span class="msg-ts">${esc(m.ts || '')}</span>
         </div>
-        ${thinkCard}
+        ${thinkLink}
         <div class="msg-body md-content">${renderMarkdown(mainText)}</div>
+        ${killRow}
         ${executed}
         ${pending}
       </div>`;
     }).join('');
+    feed.innerHTML = `<div class="chat-stream">${streamHtml}</div>`;
     feed.scrollTop = feed.scrollHeight;
     hydrateMeshDiagrams(feed);
   }
@@ -4006,6 +4304,54 @@ table.data-table tr:hover td { background: var(--surface-2); }
       }
       return;
     }
+    const execInlineKill = async (nodeId, pid, slotEl) => {
+      if (slotEl) slotEl.innerHTML = `<div class="inline-kill-confirm" style="border-color:var(--border);"><span class="mono" style="font-size:12px;color:var(--text-3);">Terminating PID ${pid} on ${esc(nodeId)}...</span></div>`;
+      try {
+        const r = await api('/api/node/action', { method: 'POST', body: JSON.stringify({ node_id: nodeId, action: 'process.kill', params: { pid } }) });
+        if (r.ok && r.data.ok) {
+          toast(`Terminated PID ${pid} on ${nodeId}`, 'ok');
+          if (slotEl) slotEl.innerHTML = `<div class="inline-kill-confirm" style="border-color:var(--border);"><span class="mono" style="font-size:12px;color:var(--cream);">DONE · Killed PID ${pid} on ${esc(nodeId)}</span></div>`;
+          fetchAudit();
+        } else {
+          const err = r.data.error || `HTTP ${r.status}`;
+          toast(err, 'danger');
+          if (slotEl) slotEl.innerHTML = `<div class="inline-kill-confirm" style="border-color:var(--danger);"><span class="mono" style="font-size:12px;color:var(--danger);">FAILED · ${esc(err)}</span></div>`;
+        }
+      } catch (err) {
+        toast('Kill failed: ' + err.message, 'danger');
+      }
+    };
+    const ik = e.target.closest('[data-inline-kill-pid]');
+    if (ik) {
+      const pid = Number(ik.dataset.inlineKillPid);
+      const nodeId = ik.dataset.inlineKillNode;
+      const slot = $('inline-kill-confirm-' + ik.dataset.inlineKillMsg);
+      if (state.mesh.policy === 'autonomous') {
+        execInlineKill(nodeId, pid, slot);
+      } else if (slot) {
+        slot.innerHTML = `<div class="inline-kill-confirm">
+          <div style="font-size:12.5px;color:var(--text);">
+            <strong style="color:var(--warn);">APPROVAL REQUIRED</strong> · Kill <span class="mono">PID ${pid}</span> on <span class="mono">${esc(nodeId)}</span>?
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-danger btn-xs" data-confirm-kill-pid="${pid}" data-confirm-kill-node="${esc(nodeId)}" data-confirm-kill-msg="${esc(ik.dataset.inlineKillMsg)}">Approve Kill</button>
+            <button class="btn btn-xs" data-cancel-kill-msg="${esc(ik.dataset.inlineKillMsg)}">Cancel</button>
+          </div>
+        </div>`;
+      }
+      return;
+    }
+    const ckp = e.target.closest('[data-confirm-kill-pid]');
+    if (ckp) {
+      execInlineKill(ckp.dataset.confirmKillNode, Number(ckp.dataset.confirmKillPid), $('inline-kill-confirm-' + ckp.dataset.confirmKillMsg));
+      return;
+    }
+    const ckc = e.target.closest('[data-cancel-kill-msg]');
+    if (ckc) {
+      const slot = $('inline-kill-confirm-' + ckc.dataset.cancelKillMsg);
+      if (slot) slot.innerHTML = '';
+      return;
+    }
     const app = e.target.closest('[data-approve-id]'); if (app) { decideApproval(app.dataset.approveId, true); return; }
     const rej = e.target.closest('[data-reject-id]'); if (rej) decideApproval(rej.dataset.rejectId, false);
   };
@@ -4015,8 +4361,36 @@ table.data-table tr:hover td { background: var(--surface-2); }
   $('mesh-input').addEventListener('input', () => {
     const ta = $('mesh-input');
     ta.style.height = 'auto';
-    ta.style.height = Math.min(140, ta.scrollHeight) + 'px';
+    ta.style.height = Math.min(150, ta.scrollHeight) + 'px';
   });
+  $('mesh-input').addEventListener('focus', () => {
+    if (activeMeshThread()?.messages.length && !state.mesh.showChipsOnChat) {
+      state.mesh.showChipsOnChat = true;
+      updateMeshChrome();
+    }
+  });
+  $('mesh-prompts-toggle').onclick = () => {
+    state.mesh.showChipsOnChat = !state.mesh.showChipsOnChat;
+    updateMeshChrome();
+  };
+  $('mesh-more-btn').onclick = (e) => {
+    e.stopPropagation();
+    const menu = $('mesh-more-menu');
+    const willOpen = menu.classList.contains('hidden');
+    menu.classList.toggle('hidden', !willOpen);
+    $('mesh-more-btn').setAttribute('aria-expanded', String(willOpen));
+  };
+  document.addEventListener('click', (e) => {
+    const menu = $('mesh-more-menu');
+    if (menu && !menu.classList.contains('hidden') && !e.target.closest('.mesh-more-wrap')) {
+      menu.classList.add('hidden');
+      $('mesh-more-btn')?.setAttribute('aria-expanded', 'false');
+    }
+  });
+  $('mesh-more-rescan').onclick = () => {
+    $('mesh-more-menu').classList.add('hidden');
+    rescanModelsAction();
+  };
   $('mesh-input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMeshQuery(); } };
 
   $('mesh-brain').onchange = updateMeshChrome;
@@ -4063,6 +4437,7 @@ table.data-table tr:hover td { background: var(--surface-2); }
     renderMeshChat();
   };
   $('mesh-clear-btn').onclick = () => {
+    $('mesh-more-menu')?.classList.add('hidden');
     const thread = activeMeshThread();
     if (!thread.messages.length) return;
     openDialog({

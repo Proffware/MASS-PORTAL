@@ -39,3 +39,5 @@ github-release/
 webui_token.txt
 si_memory/
 backend/build_*/
+installer/windows/*.exe
+eus/

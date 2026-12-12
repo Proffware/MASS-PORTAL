@@ -530,6 +530,23 @@ void mount_webui_routes(
         send_webui_json(res, status, payload);
     });
 
+    svr.Post("/api/nodes/join-token", [st, cbp](const httplib::Request& req, httplib::Response& res) {
+        if (!require_webui_auth(*st, req, res, true)) return;
+        if (!cbp->create_node_join_token) {
+            send_webui_json(res, 503, {{"ok", false}, {"error", "Node join-token enrollment unavailable"}});
+            return;
+        }
+        int ttl = 600;
+        if (!req.body.empty()) {
+            const auto body = nlohmann::json::parse(req.body, nullptr, false);
+            if (body.is_object() && body.contains("ttl_seconds") && body["ttl_seconds"].is_number_integer()) {
+                ttl = std::clamp(body["ttl_seconds"].get<int>(), 60, 3600);
+            }
+        }
+        const auto [status, payload] = cbp->create_node_join_token(ttl);
+        send_webui_json(res, status, payload);
+    });
+
     svr.Get("/api/mesh/models", [st, cbp](const httplib::Request& req, httplib::Response& res) {
         if (!require_webui_auth(*st, req, res, false)) return;
         send_webui_json(res, 200, cbp->list_mesh_models ? cbp->list_mesh_models() : nlohmann::json{{"models", nlohmann::json::array()}});

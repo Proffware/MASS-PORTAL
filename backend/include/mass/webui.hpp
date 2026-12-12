@@ -26,6 +26,7 @@ struct WebUiConfig {
 struct WebUiCallbacks {
     std::function<nlohmann::json()> list_nodes;
     std::function<std::pair<int, nlohmann::json>(const std::string&)> delete_node;
+    std::function<std::pair<int, nlohmann::json>(int)> create_node_join_token;
     std::function<nlohmann::json()> list_mesh_models;
     std::function<std::pair<int, nlohmann::json>(const nlohmann::json&)> run_mesh_query;
     std::function<nlohmann::json(const std::string&)> get_session_memory;

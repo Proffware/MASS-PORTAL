@@ -21,6 +21,7 @@ set "MASTER_PORT=8444"
 set "NODE_PORT=8445"
 set "NODE_ID="
 set "ROLE="
+set "JOIN_URI="
 set "AUTO_MODE=0"
 set "FORCE_REBUILD=0"
 set "EXIT_CODE=0"
@@ -33,6 +34,8 @@ if /I "%~1"=="--master-port" (set "MASTER_PORT=%~2" & shift & shift & goto parse
 if /I "%~1"=="--port"        (set "NODE_PORT=%~2" & shift & shift & goto parse_args)
 if /I "%~1"=="--node-id"     (set "NODE_ID=%~2" & shift & shift & goto parse_args)
 if /I "%~1"=="--role"        (set "ROLE=%~2" & shift & shift & goto parse_args)
+if /I "%~1"=="--join"        (set "JOIN_URI=%~2" & shift & shift & goto parse_args)
+if /I "%~1"=="--enroll"      (set "JOIN_URI=%~2" & shift & shift & goto parse_args)
 if /I "%~1"=="--auto"        (set "AUTO_MODE=1" & shift & goto parse_args)
 if /I "%~1"=="--rebuild"     (set "FORCE_REBUILD=1" & shift & goto parse_args)
 shift
@@ -105,13 +108,22 @@ if "%ROLE%"=="" (
 set "DEF_MASTER_IP="
 if not "%SAVED_MASTER_IP%"=="" set "DEF_MASTER_IP=%SAVED_MASTER_IP%"
 
+if not "%JOIN_URI%"=="" if "%MASTER_IP%"=="" (
+    for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "if ($env:JOIN_URI -match '^mass-join://([^:/]+)') { Write-Output $Matches[1] }"`) do set "MASTER_IP=%%H"
+)
+
 if "%MASTER_IP%"=="" (
     if "%AUTO_MODE%"=="1" (
         set "MASTER_IP=%DEF_MASTER_IP%"
     ) else (
         set "IN_MIP="
-        set /p "IN_MIP=  Ana MASS Master IP [%DEF_MASTER_IP%]: "
-        if "!IN_MIP!"=="" (set "MASTER_IP=%DEF_MASTER_IP%") else (set "MASTER_IP=!IN_MIP!")
+        set /p "IN_MIP=  Ana MASS Master IP veya mass-join:// token [%DEF_MASTER_IP%]: "
+        if "!IN_MIP:~0,12!"=="mass-join://" (
+            set "JOIN_URI=!IN_MIP!"
+            for /f "usebackq delims=" %%H in (`powershell -NoProfile -Command "if ($env:JOIN_URI -match '^mass-join://([^:/]+)') { Write-Output $Matches[1] }"`) do set "MASTER_IP=%%H"
+        ) else (
+            if "!IN_MIP!"=="" (set "MASTER_IP=%DEF_MASTER_IP%") else (set "MASTER_IP=!IN_MIP!")
+        )
         if "!MASTER_IP!"=="" (echo   [X] Master IP belirtilmedi. & set "EXIT_CODE=1" & popd >nul & goto finish)
     )
 )
@@ -122,10 +134,19 @@ if "%MASTER_IP%"=="" (
     echo set "SAVED_MASTER_IP=%MASTER_IP%"
 )
 
-if not exist "certs\ca.crt" goto missing_certs
-if not exist "certs\node.crt" goto missing_certs
-if not exist "certs\node.key" goto missing_certs
-echo   [OK] Cluster mTLS sertifikalari hazir ve dogrulandi
+if "%JOIN_URI%"=="" (
+    if not exist "certs\ca.crt" if "%AUTO_MODE%"=="0" (
+        set /p "JOIN_URI=  Master WebUI (+ Add Node) Join Token [mass-join://...]: "
+    )
+)
+if "%JOIN_URI%"=="" (
+    if not exist "certs\ca.crt" goto missing_certs
+    if not exist "certs\node.crt" goto missing_certs
+    if not exist "certs\node.key" goto missing_certs
+    echo   [OK] Cluster mTLS sertifikalari hazir ve dogrulandi
+) else (
+    echo   [*] Join Token ile otomatik mTLS sertifika kaydi hazirlaniyor...
+)
 
 REM Node bilgisayarinda yanlislikla acilmis yerel mass_master varsa kapat
 sc query mass-master >nul 2>&1 && net stop mass-master >nul 2>&1
@@ -198,6 +219,18 @@ goto finish
 :node_exec_ready
 set "LOCAL_IP=127.0.0.1"
 for /f "tokens=1" %%I in ('powershell -NoProfile -Command "$gwIp = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | ForEach-Object { $_.IPv4Address.IPAddress } | Where-Object { $_ -notlike '127.*' -and $_ -notlike '169.254.*' -and $_ -notlike '192.168.56.*' } | Select-Object -First 1); if (-not $gwIp) { $gwIp = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '192.168.56.*' } | Select-Object -First 1 -ExpandProperty IPAddress) }; if ($gwIp) { Write-Output $gwIp } else { Write-Output '127.0.0.1' }" 2^>nul') do set "LOCAL_IP=%%I"
+
+if not "%JOIN_URI%"=="" (
+    echo   [*] Master uzerinden bu cihaza ozel mTLS sertifikasi aliniyor...
+    "%NODE_BIN%" --enroll "%JOIN_URI%" --enroll-only --node-id "%NODE_ID%" --role "%ROLE%" --ip "%LOCAL_IP%" --cert "certs\node.crt" --key "certs\node.key" --ca "certs\ca.crt"
+    if errorlevel 1 (
+        echo   [X] Otomatik sertifika kaydi basarisiz oldu. Join Token suresi dolmus veya Master erisilemiyor olabilir.
+        set "EXIT_CODE=1"
+        popd >nul
+        goto finish
+    )
+    echo   [OK] Dedicated mTLS sertifikasi otomatik olarak alindi
+)
 
 netsh advfirewall firewall add rule name="MASS Node %NODE_PORT%" dir=in action=allow protocol=TCP localport=%NODE_PORT% profile=any >nul 2>&1
 echo   [OK] Guvenlik duvari [:%NODE_PORT%] ayarlandi

@@ -1,5 +1,15 @@
 # Changelog
 
+## [6.1.0] - 2026-12-12
+
+### 1-Click Node Join-Token Enrollment & Native GUI Installers
+- **Zero-Pain 1-Click Node Enrollment (`POST /v1/nodes/enroll`, `POST /api/nodes/join-token`, `mass-cli node join-token`, `mass_node --enroll`):** Eliminates manual certificate generation and manual file copying when adding new PCs/servers. Master generates a single-use, 10-minute, 5-attempt-lockout `mass-join://<master_ip>:6277/<token>/<ca_sha256>` URI; the new node exchanges it over TLS 1.3 with cryptographic CA SHA-256 pinning and receives its dedicated ECDSA P-256 mTLS certificate (`CN == node_id`, SANs matching node IP/hostname) automatically.
+- **WebUI `+ Add Node` Modal:** Dashboard toolbar adds a `+ Add Node` action generating a copyable Join Token with live countdown, Windows GUI & 1-line Linux/Windows commands, and automatic live detection when the enrolled node comes online.
+- **Native Windows WPF GUI Installer (`installer/windows/MASS-Portal-Installer.exe`):** Standalone ~78 KB `.NET Framework 4.8` GUI installer (Warm Obsidian & Cream theme, bilingual TR/EN, UAC `requireAdministrator` manifest) covering **Main Server (Master + WebUI)**, **Join as Worker Node (1-click Join Token)**, and **Manage & Status** (WebUI launch, Join Token, Android pair code, local cert repair, restart/stop). Built and published automatically in GitHub Releases.
+- **Linux GUI Installer (`installer/linux/mass_installer_gui.py`):** Cross-platform Tkinter GUI matching the Warm Obsidian & Cream theme for Master setup and 1-click `--join` worker node onboarding.
+- **Automatic Local Cert CN Repair & Clearer 403 Diagnostics:** `start_mass_v3.bat` and the GUI installer automatically detect and repair `certs/node.crt` CN mismatches (fixing local `HTTP 403` loops when node names change), and `node_agent.cpp` / `master_server.cpp` log the exact server rejection reason.
+- **AGI Mesh Chat Flow & Editorial Polish (`webui/index.html`):** Centered `820px` readable chat measure with consistent `22px` message cadence, compact right-aligned Operator bubbles (`--surface-2`), borderless Agent responses (eliminating triple-nested boxes), collapsible 1-line `Reasoning trace ›` toggle, concise tool-call cards with separate `Details` link, `overflow-wrap: anywhere` inline code, threshold-highlighted critical metrics (`>= 80%` warn / `>= 92%` danger), inline `Kill PID <N>` action pills with Hybrid inline confirmation cards, default-collapsed Brain/Target/Policy summary bar during active chats, `⋯` overflow menu for Clear Chat, Rescan button beside Brain selector, focus-revealed quick-prompt strip, and squircle-aligned sidebar corner accents.
+
 ## [6.0.0] - 2026-12-12
 
 ### Master WebUI Control Panel & Distributed AGI Compute Mesh

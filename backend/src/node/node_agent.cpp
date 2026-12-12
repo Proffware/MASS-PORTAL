@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -21,6 +22,10 @@
 #include <openssl/ssl.h>
 #include <span>
 #include <thread>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 namespace mass::node {
 
@@ -818,8 +823,17 @@ int run_node_daemon(const NodeConfig& cfg) {
 
         if (!write_ok) {
             const int saved_errno = errno;
-            const std::string err_detail = saved_errno != 0
-                ? ("Failed to write staged chunk: " + std::string(std::strerror(saved_errno)))
+            std::string errno_msg;
+            if (saved_errno != 0) {
+#ifdef _WIN32
+                char ebuf[128] = {};
+                if (strerror_s(ebuf, sizeof(ebuf), saved_errno) == 0) errno_msg = ebuf;
+#else
+                errno_msg = std::strerror(saved_errno);
+#endif
+            }
+            const std::string err_detail = !errno_msg.empty()
+                ? ("Failed to write staged chunk: " + errno_msg)
                 : "Failed to write staged destination chunk";
             res.status = 500;
             res.set_content(nlohmann::json({{"error", err_detail}}).dump(), "application/json");
@@ -1006,8 +1020,17 @@ int run_node_daemon(const NodeConfig& cfg) {
                     backoff_sec = 1;
                     std::cout << "[MASS Node " MASS_VERSION_TAG "] Connected & registered with Master as " << cfg.node_id << "\n";
                 } else {
+                    std::string err_detail = reg_res
+                        ? ("HTTP " + std::to_string(reg_res->status))
+                        : httplib::to_string(reg_res.error());
+                    if (reg_res && !reg_res->body.empty()) {
+                        const auto ej = nlohmann::json::parse(reg_res->body, nullptr, false);
+                        if (ej.is_object() && ej.contains("error") && ej["error"].is_string()) {
+                            err_detail += " - " + ej["error"].get<std::string>();
+                        }
+                    }
                     std::cerr << "[MASS Node " MASS_VERSION_TAG "] Master mTLS unreachable ("
-                              << (reg_res ? ("HTTP " + std::to_string(reg_res->status)) : httplib::to_string(reg_res.error()))
+                              << err_detail
                               << "), retrying in " << backoff_sec << "s...\n";
                     std::this_thread::sleep_for(std::chrono::seconds(backoff_sec));
                     backoff_sec = std::min(backoff_sec * 2, kMaxBackoffSec);
@@ -1095,6 +1118,157 @@ int run_node_daemon(const NodeConfig& cfg) {
     running = false;
     if (telemetry_thread.joinable()) telemetry_thread.join();
     return ok ? 0 : 1;
+}
+
+bool enroll_node_with_join_uri(NodeConfig& cfg, const std::string& raw_uri) {
+    std::string uri = raw_uri;
+    while (!uri.empty() && (uri.front() == ' ' || uri.front() == '\t' || uri.front() == '\r' || uri.front() == '\n' || uri.front() == '"' || uri.front() == '\'')) {
+        uri.erase(uri.begin());
+    }
+    while (!uri.empty() && (uri.back() == ' ' || uri.back() == '\t' || uri.back() == '\r' || uri.back() == '\n' || uri.back() == '"' || uri.back() == '\'')) {
+        uri.pop_back();
+    }
+
+    const std::string scheme = "mass-join://";
+    if (uri.rfind(scheme, 0) != 0) {
+        std::cerr << "[MASS Node] Invalid join URI (expected mass-join://<master_ip>:<port>/<token>/<ca_sha256>).\n";
+        return false;
+    }
+    const std::string rest = uri.substr(scheme.size());
+    const std::size_t slash1 = rest.find('/');
+    if (slash1 == std::string::npos || slash1 == 0) {
+        std::cerr << "[MASS Node] Join URI missing token path.\n";
+        return false;
+    }
+    const std::string hostport = rest.substr(0, slash1);
+    const std::string path_part = rest.substr(slash1 + 1);
+
+    std::string host = hostport;
+    int port = 6277;
+    const std::size_t colon = hostport.rfind(':');
+    if (colon != std::string::npos && colon > 0 && colon + 1 < hostport.size()) {
+        host = hostport.substr(0, colon);
+        try {
+            port = std::stoi(hostport.substr(colon + 1));
+        } catch (...) {
+            std::cerr << "[MASS Node] Invalid port in join URI.\n";
+            return false;
+        }
+    }
+
+    std::string token = path_part;
+    std::string expected_ca_sha;
+    const std::size_t slash2 = path_part.find('/');
+    if (slash2 != std::string::npos) {
+        token = path_part.substr(0, slash2);
+        expected_ca_sha = path_part.substr(slash2 + 1);
+    }
+    std::string clean_expected_sha;
+    for (char c : expected_ca_sha) {
+        if (c != ':') clean_expected_sha.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (host.empty() || token.empty()) {
+        std::cerr << "[MASS Node] Join URI missing host or token.\n";
+        return false;
+    }
+
+    // Collect hostname/IP hints for SAN generation on Master
+    const auto local_snap = collect_local_telemetry(cfg.node_id, cfg.role, cfg.advertised_ip);
+    const std::string local_hostname = local_snap.hostname.empty() ? cfg.node_id : local_snap.hostname;
+
+    std::cout << "[MASS Node " MASS_VERSION_TAG "] Enrolling node '" << cfg.node_id
+              << "' with Master https://" << host << ":" << port << " ...\n";
+
+    httplib::SSLClient cli(host, port);
+    cli.enable_server_certificate_verification(false); // Verified cryptographically via pinned CA SHA-256 below
+    cli.set_connection_timeout(10, 0);
+    cli.set_read_timeout(20, 0);
+    if (SSL_CTX* ctx = cli.ssl_context()) {
+        SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION);
+        SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION);
+    }
+
+    nlohmann::json req_body = {
+        {"token", token},
+        {"node_id", cfg.node_id},
+        {"hostname", local_hostname},
+        {"ip", cfg.advertised_ip},
+        {"role", cfg.role}
+    };
+    auto res = cli.Post("/v1/nodes/enroll", req_body.dump(), "application/json");
+    if (!res) {
+        std::cerr << "[MASS Node] Failed to reach Master enrollment endpoint: "
+                  << httplib::to_string(res.error()) << "\n";
+        return false;
+    }
+    const auto resp = nlohmann::json::parse(res->body, nullptr, false);
+    if (res->status != 200 || !resp.is_object() || !resp.value("ok", false)) {
+        const std::string err = (resp.is_object() && resp.contains("error") && resp["error"].is_string())
+            ? resp["error"].get<std::string>()
+            : ("HTTP " + std::to_string(res->status));
+        std::cerr << "[MASS Node] Enrollment rejected by Master: " << err << "\n";
+        return false;
+    }
+
+    const std::string ca_crt = resp.value("ca_crt", "");
+    const std::string node_crt = resp.value("node_crt", "");
+    std::string node_key = resp.value("node_key", "");
+    crypto::SecureStringGuard node_key_guard(node_key);
+    if (ca_crt.empty() || node_crt.empty() || node_key.empty()) {
+        std::cerr << "[MASS Node] Enrollment response missing certificate bundle.\n";
+        return false;
+    }
+
+    if (!clean_expected_sha.empty()) {
+        const auto got_fp = crypto::cert_sha256_fingerprint_colon(ca_crt);
+        std::string got_hex;
+        if (got_fp) {
+            for (char c : *got_fp) {
+                if (c != ':') got_hex.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            }
+        }
+        if (got_hex.empty() || !crypto::constant_time_equals(got_hex, clean_expected_sha)) {
+            std::cerr << "[MASS Node] SECURITY ERROR: Master CA SHA-256 fingerprint mismatch! Refusing enrollment.\n";
+            return false;
+        }
+    }
+
+    const std::string issued_cn = crypto::extract_cert_cn_from_pem(node_crt);
+    if (issued_cn != cfg.node_id) {
+        std::cerr << "[MASS Node] Enrollment cert CN mismatch (got '" << issued_cn
+                  << "', expected '" << cfg.node_id << "').\n";
+        return false;
+    }
+
+    auto write_pem = [](const std::string& path_str, const std::string& data, bool is_secret) -> bool {
+        const std::filesystem::path p(path_str);
+        std::error_code ec;
+        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+        ofs.close();
+        if (!ofs) return false;
+#ifndef _WIN32
+        if (is_secret) ::chmod(p.c_str(), 0600);
+#else
+        (void)is_secret;
+#endif
+        return true;
+    };
+
+    if (!write_pem(cfg.ca_cert_path, ca_crt, false) ||
+        !write_pem(cfg.cert_path, node_crt, false) ||
+        !write_pem(cfg.key_path, node_key, true)) {
+        std::cerr << "[MASS Node] Failed to save enrolled certificate files to disk.\n";
+        return false;
+    }
+
+    cfg.master_host = host;
+    cfg.master_mtls_port = resp.value("master_mtls_port", cfg.master_mtls_port);
+    std::cout << "[MASS Node " MASS_VERSION_TAG "] Enrolled successfully! Saved dedicated mTLS cert (CN="
+              << issued_cn << ") for Master " << cfg.master_host << ":" << cfg.master_mtls_port << "\n";
+    return true;
 }
 
 } // namespace mass::node

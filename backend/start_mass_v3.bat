@@ -44,7 +44,7 @@ if /I "%ACTION_MODE%"=="stop" (
 )
 if /I "%ACTION_MODE%"=="status" (
     echo   [*] MASS V%MASS_VER% Surec ve Port Durumu:
-    powershell -NoProfile -Command "$p = Get-Process mass_master,mass_node,cloudflared -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,StartTime; if ($p) { $p | Format-Table -AutoSize } else { Write-Host '  [INFO] Aktif MASS sureci yok.' }; $c = Get-NetTCPConnection -State Listen -LocalPort 6277,8444,8445 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess; if ($c) { $c | Format-Table -AutoSize } else { Write-Host '  [INFO] 6277/8444/8445 dinlenmiyor.' }"
+    powershell -NoProfile -Command "$p = Get-Process mass_master,mass_node,cloudflared -ErrorAction SilentlyContinue | Select-Object ProcessName,Id,StartTime; if ($p) { $p | Format-Table -AutoSize } else { Write-Host '  [INFO] Aktif MASS sureci yok.' }; $c = Get-NetTCPConnection -State Listen -LocalPort 6277,6280,8444,8445 -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,OwningProcess; if ($c) { $c | Format-Table -AutoSize } else { Write-Host '  [INFO] 6277/6280/8444/8445 dinlenmiyor.' }"
     goto finish
 )
 if "%AUTO_MODE%"=="0" cls
@@ -248,11 +248,18 @@ if not exist "certs\master.crt" goto gen_certs
 if not exist "certs\node.crt" goto gen_certs
 if not exist "certs\ide.crt" goto gen_certs
 
-if not "%LAN_IP%"=="127.0.0.1" if not "%OPENSSL_BIN%"=="" if exist "certs\ca.key" (
-    "%OPENSSL_BIN%" x509 -in "certs\master.crt" -noout -ext subjectAltName 2>nul | findstr /C:"IP Address:%LAN_IP%" >nul
-    if errorlevel 1 (
-        echo   [*] Master sertifika SAN listesi guncel LAN IP [%LAN_IP%] ile yenileniyor...
-        set "SAN_LIST=DNS:localhost,DNS:mass-master,DNS:mass-node,DNS:%NODE_ID%,IP:127.0.0.1,IP:%LAN_IP%"
+if not "%OPENSSL_BIN%"=="" if exist "certs\ca.key" (
+    set "NEED_CERT_REISSUE=0"
+    if not "%LAN_IP%"=="127.0.0.1" (
+        "%OPENSSL_BIN%" x509 -in "certs\master.crt" -noout -ext subjectAltName 2>nul | findstr /C:"IP Address:%LAN_IP%" >nul
+        if errorlevel 1 set "NEED_CERT_REISSUE=1"
+    )
+    "%OPENSSL_BIN%" x509 -in "certs\node.crt" -noout -subject 2>nul | findstr /C:"CN=%NODE_ID%" /C:"CN = %NODE_ID%" >nul
+    if errorlevel 1 set "NEED_CERT_REISSUE=1"
+    if "!NEED_CERT_REISSUE!"=="1" (
+        echo   [*] Master/Node TLS sertifikalari [%NODE_ID% / %LAN_IP%] icin guncelleniyor...
+        set "SAN_LIST=DNS:localhost,DNS:mass-master,DNS:mass-node,DNS:%NODE_ID%,IP:127.0.0.1"
+        if not "%LAN_IP%"=="127.0.0.1" set "SAN_LIST=!SAN_LIST!,IP:%LAN_IP%"
         > "certs\leaf_ext.cnf" (
             echo [v3_leaf]
             echo basicConstraints = critical,CA:FALSE
@@ -261,17 +268,13 @@ if not "%LAN_IP%"=="127.0.0.1" if not "%OPENSSL_BIN%"=="" if exist "certs\ca.key
             echo subjectAltName = !SAN_LIST!
         )
         set "MSYS_NO_PATHCONV=1"
-        if not exist "certs\master.csr" (
-            "%OPENSSL_BIN%" req -new -key "certs\master.key" -out "certs\master.csr" -subj "/CN=mass-master" >nul 2>&1
-        )
+        "%OPENSSL_BIN%" req -new -key "certs\master.key" -out "certs\master.csr" -subj "/CN=mass-master" >nul 2>&1
         "%OPENSSL_BIN%" x509 -req -in "certs\master.csr" -CA "certs\ca.crt" -CAkey "certs\ca.key" -CAcreateserial -out "certs\master.crt" -days 825 -extfile "certs\leaf_ext.cnf" -extensions v3_leaf >nul 2>&1
         if errorlevel 1 goto cert_failed
-        if not exist "certs\node.csr" (
-            "%OPENSSL_BIN%" req -new -key "certs\node.key" -out "certs\node.csr" -subj "/CN=%NODE_ID%" >nul 2>&1
-        )
+        "%OPENSSL_BIN%" req -new -key "certs\node.key" -out "certs\node.csr" -subj "/CN=%NODE_ID%" >nul 2>&1
         "%OPENSSL_BIN%" x509 -req -in "certs\node.csr" -CA "certs\ca.crt" -CAkey "certs\ca.key" -CAcreateserial -out "certs\node.crt" -days 825 -extfile "certs\leaf_ext.cnf" -extensions v3_leaf >nul 2>&1
         if errorlevel 1 goto cert_failed
-        echo   [OK] Master/Node TLS sertifikalari LAN IP [%LAN_IP%] icin guncellendi
+        echo   [OK] Master/Node TLS sertifikalari [%NODE_ID% / %LAN_IP%] icin guncellendi
     )
 )
 goto certs_ready
